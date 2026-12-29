@@ -1,0 +1,171 @@
+/* 审核中心影片折叠列表 */
+.review-movie-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.review-movie-list .ant-collapse {
+  width: 100%;
+  background: transparent;
+  font-size: 13px;
+}
+
+.review-movie-list .ant-collapse-item {
+  border-bottom: 1px solid var(--border-light);
+}
+
+.review-movie-list .ant-collapse-item:last-child {
+  border-bottom-color: transparent;
+}
+
+.review-movie-list .ant-collapse-header {
+  padding: 8px 12px;
+}
+
+.review-movie-list .ant-collapse-content-box {
+  padding: 0;
+}
+
+.review-movie-row {
+  display: grid;
+  grid-template-columns: minmax(300px, 1fr) 172px;
+  align-items: center;
+  gap: 16px;
+  min-width: 560px;
+  padding-right: 8px;
+}
+
+.review-movie-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.review-movie-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.review-movie-name {
+  min-width: 120px;
+  max-width: 360px;
+}
+
+.review-movie-id {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.review-movie-stats {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  max-width: 620px;
+}
+
+.review-movie-stat {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.review-movie-stat--pending {
+  border-color: var(--warning-border);
+  background: var(--warning-bg);
+  color: var(--warning-text);
+  font-weight: 600;
+}
+
+.review-movie-count {
+  display: block;
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.review-movie-progress {
+  display: grid;
+  grid-template-columns: minmax(86px, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  min-width: 148px;
+}
+
+.review-movie-progress .ant-progress {
+  margin: 0;
+  line-height: 12px;
+}
+
+.review-movie-review-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 26px;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.review-movie-review-link:hover,
+.review-movie-review-link:focus-visible {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.review-movie-review-arrow {
+  font-size: 14px;
+  line-height: 1;
+  transform: translateY(-0.5px);
+}
+
+.review-movie-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px 12px;
+  background: var(--bg-subtle);
+}
+
+.review-dimension-switch {
+  align-self: flex-start;
+}
+
+.review-dimension-empty {
+  margin: 8px 0 4px;
+  padding: 12px;
+}
+
+.ui-review-target {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

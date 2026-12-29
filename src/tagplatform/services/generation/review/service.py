@@ -39,6 +39,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timezone
 
@@ -52,6 +53,7 @@ from tagplatform.capabilities.storage.repositories import (
     SqlTagLibraryRepository,
     append_tag_alias,
 )
+from tagplatform.services.generation.review_detail import parse_review_detail
 from tagplatform.services.tags.library import TagLibrary, try_load_library
 
 logger = logging.getLogger(__name__)
@@ -349,10 +351,12 @@ def apply_review(session: Session, row_id: int, action: str,
 
     try:
         if private and row.review_status == "approved":
+            evidence = parse_review_detail(row.detail_json).evidence
             SqlAssetMemeRepository(session).upsert_meme_tag(
                 asset_id=row.asset_id, target_type=row.target_type, target_id=row.target_id,
                 tag_name=row.candidate_name, description=row.candidate_description or "",
-                evidence_json=row.evidence_json)
+                evidence_json=json.dumps(
+                    [item.model_dump() for item in evidence], ensure_ascii=False))
         session.commit()
         if private:
             return row

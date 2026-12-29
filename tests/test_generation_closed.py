@@ -2843,3 +2843,87 @@ def test_v2_weighted_fusion_combined(session, content_fixture):
     assert scores["tag_005"] == pytest.approx(
         0.9 * sf["tag_005"] + 0.1 * 0.5)
     assert scores["tag_001"] == pytest.approx(sf["tag_001"])  # 规则 b
+
+
+def test_rows_to_produced_retains_review_projection():
+    from types import SimpleNamespace
+
+    from tagplatform.services.generation.closed.producer import _rows_to_produced
+    from tagplatform.services.generation.closed.selection import SelectionRow
+    from tagplatform.services.tags.mounting import Mount
+
+    row = SelectionRow(
+        sf=0.88, tag_id="t1", dir_id="dir_theme", applicability=4,
+        evidence=[], mount=Mount("content", "a1"),
+    )
+    tags = _rows_to_produced(
+        [row],
+        by_id={"t1": SimpleNamespace(score=0.83)},
+        verdict_by_key={("t1", "content", ""): {
+            "tag_id": "t1", "score": 4, "reason": "相关",
+        }},
+        sevi_by_key={("t1", "content", ""): 0.875},
+        leg_scores_by_key={("t1", "content", ""): {
+            "desc": 5, "dialogue": 4,
+        }},
+        leg_reasons_by_key={("t1", "content", ""): {
+            "desc": "描述证据", "dialogue": "台词证据",
+        }},
+        scenes_by_id={},
+    )
+    tag = tags[0]
+    assert tag.semantic_similarity_score == 0.83
+    assert tag.content_relevance_score == 4
+    assert tag.content_relevance_reason == "相关"
+    assert tag.evidence_sufficiency_score == 0.875
+    assert tag.evidence_reasons == {
+        "desc": "描述证据", "dialogue": "台词证据",
+    }
+
+
+def test_rows_to_produced_aggregates_evidence_dimension_scenes():
+    from types import SimpleNamespace
+
+    from tagplatform.services.generation.closed.producer import _rows_to_produced
+    from tagplatform.services.generation.closed.selection import SelectionRow
+    from tagplatform.services.generation.review_detail import build_review_detail
+    from tagplatform.services.tags.mounting import Mount
+
+    scene_001 = SimpleNamespace(
+        time_range=SimpleNamespace(start_ms=0, end_ms=100))
+    scene_002 = SimpleNamespace(
+        time_range=SimpleNamespace(start_ms=100, end_ms=200))
+    row = SelectionRow(
+        sf=0.88,
+        tag_id="t1",
+        dir_id="dir_theme",
+        applicability=4,
+        evidence=[],
+        mount=Mount("content", "a1"),
+    )
+    tags = _rows_to_produced(
+        [row],
+        by_id={"t1": SimpleNamespace(score=0.83)},
+        verdict_by_key={("t1", "content", ""): {
+            "tag_id": "t1", "score": 4, "reason": "scene_001 支撑相关性",
+        }},
+        sevi_by_key={("t1", "content", ""): 0.875},
+        leg_scores_by_key={("t1", "content", ""): {
+            "desc": 5, "dialogue": 4,
+        }},
+        leg_reasons_by_key={("t1", "content", ""): {
+            "desc": "scene_002 支撑场景描述",
+            "dialogue": "scene_2 支撑台词，且重复引用 scene_002",
+        }},
+        scenes_by_id={"scene_001": scene_001, "scene_002": scene_002},
+    )
+
+    assert [(item.scene_id, item.start_ms, item.end_ms)
+            for item in tags[0].evidence] == [
+        ("scene_001", 0, 100),
+        ("scene_002", 100, 200),
+    ]
+    detail = build_review_detail(tags[0])
+    assert [item.scene_id for item in detail.evidence] == [
+        "scene_001", "scene_002"
+    ]

@@ -93,6 +93,8 @@ class RelevanceRanking:
     passed_ids: list[str]
     leg_scores_by_key: dict[tuple[str, str, str], dict[str, int]] = field(
         default_factory=dict)
+    leg_reasons_by_key: dict[tuple[str, str, str], dict[str, str]] = field(
+        default_factory=dict)
     sevi_by_key: dict[tuple[str, str, str], float] = field(
         default_factory=dict)
     verdict_by_key: dict[tuple[str, str, str], dict] = field(
@@ -134,13 +136,17 @@ def rank_relevance_est(spec, llm, cfg, candidates, by_id,
     # 总在飞数 ≤ cfg.inner_concurrency
     legs = ["desc", "dialogue"] + (["visual"] if visual_on else [])
     evi_by_leg = score_evidence_legs(llm, spec, passing, legs, cfg, trace)
-    desc_by_tag = {v["tag_id"]: v["score"]
-                   for v in evi_by_leg.get("desc", [])}
-    dialogue_by_tag = {v["tag_id"]: v["score"]
-                       for v in evi_by_leg.get("dialogue", [])}
-    visual_by_tag = ({v["tag_id"]: v["score"]
-                      for v in evi_by_leg.get("visual", [])}
-                     if visual_on else {})
+    desc_verdicts = evi_by_leg.get("desc", [])
+    dialogue_verdicts = evi_by_leg.get("dialogue", [])
+    visual_verdicts = evi_by_leg.get("visual", [])
+    desc_by_tag = {v["tag_id"]: v["score"] for v in desc_verdicts}
+    dialogue_by_tag = {v["tag_id"]: v["score"] for v in dialogue_verdicts}
+    visual_by_tag = {v["tag_id"]: v["score"] for v in visual_verdicts}
+    reasons = {
+        "desc": {v["tag_id"]: v["reason"] for v in desc_verdicts},
+        "dialogue": {v["tag_id"]: v["reason"] for v in dialogue_verdicts},
+        "visual": {v["tag_id"]: v["reason"] for v in visual_verdicts},
+    }
     evi_weights = {"desc": cfg.scorer_evi_weights[0],
                    "dialogue": cfg.scorer_evi_weights[1],
                    "visual": cfg.scorer_evi_weights[2]}
@@ -149,6 +155,7 @@ def rank_relevance_est(spec, llm, cfg, candidates, by_id,
                     for scene in spec.content.content.scenes}
     rows: list[SelectionRow] = []
     leg_scores_by_key: dict[tuple[str, str, str], dict[str, int]] = {}
+    leg_reasons_by_key: dict[tuple[str, str, str], dict[str, str]] = {}
     sevi_by_key: dict[tuple[str, str, str], float] = {}
     verdict_by_key: dict[tuple[str, str, str], dict] = {}
     for verdict in passing:
@@ -172,12 +179,18 @@ def rank_relevance_est(spec, llm, cfg, candidates, by_id,
             mount=Mount(SCOPE_CONTENT, spec.asset_id),
         ))
         leg_scores_by_key[key] = leg_scores
+        leg_reasons_by_key[key] = {
+            leg: reason_by_tag[tag_id]
+            for leg, reason_by_tag in reasons.items()
+            if leg in leg_scores
+        }
         sevi_by_key[key] = sevi
         verdict_by_key[key] = verdict
     rows.sort(key=lambda row: -row.sf)
     passed_ids = [row.tag_id for row in rows]
     return RelevanceRanking(rows=rows, passed_ids=passed_ids,
                             leg_scores_by_key=leg_scores_by_key,
+                            leg_reasons_by_key=leg_reasons_by_key,
                             sevi_by_key=sevi_by_key,
                             verdict_by_key=verdict_by_key)
 

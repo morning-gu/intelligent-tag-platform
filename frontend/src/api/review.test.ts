@@ -1,8 +1,9 @@
 // review API 契约测试（Task 10）：mock apiFetch 模块，断言审核列表/筛选项/
 // 单条与批量审核/标准标签搜索的端点路径、查询串组装与请求载荷形状，以及
 // 毫秒时间戳格式化（mm:ss）。类型形状与后端 review.py / tags.py 契约对齐。
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { apiFetch } from './client'
+import type { ReviewItem } from './review'
 import {
   batchReviewAssetTags,
   fetchReviewFilters,
@@ -15,6 +16,17 @@ import {
 vi.mock('./client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./client')>()
   return { ...actual, apiFetch: vi.fn() }
+})
+
+describe('ReviewItem 类型契约', () => {
+  it('ReviewItem includes flattened review detail fields', () => {
+    expectTypeOf<ReviewItem>().toHaveProperty('semantic_similarity_score')
+    expectTypeOf<ReviewItem>().toHaveProperty('content_relevance_reason')
+    expectTypeOf<ReviewItem>().toHaveProperty('evidence_sufficiency_score')
+    expectTypeOf<ReviewItem>().toHaveProperty('semantic_quality_score')
+    expectTypeOf<ReviewItem>().toHaveProperty('tag_value_scores')
+    expectTypeOf<ReviewItem>().toHaveProperty('quality_decision_reason')
+  })
 })
 
 const mockedApiFetch = vi.mocked(apiFetch)

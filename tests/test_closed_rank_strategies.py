@@ -137,6 +137,24 @@ def test_rank_relevance_est_visual_leg_off_by_default():
         "desc": 4, "dialogue": 2}
 
 
+def test_rank_relevance_est_retains_evidence_reasons():
+    candidates = [_cand("t1", 0.6)]
+    by_id = {candidate.tag_id: candidate for candidate in candidates}
+    cfg = ClosedRunConfig()
+    stub = _FlakyLLM([
+        _rel_body({"t1": 4}),
+        _evi_body("t1", 5),
+        _evi_body("t1", 4),
+    ])
+    ranking = rank_relevance_est(
+        _spec(library=_eval_library()), stub, cfg, candidates, by_id)
+    key = ("t1", "content", "")
+    assert ranking.leg_reasons_by_key[key] == {
+        "desc": "scene_001 争执展现冲突",
+        "dialogue": "scene_001 争执展现冲突",
+    }
+
+
 # ---- llm_rank_order ----
 
 def test_llm_rank_order_reason_contract_and_retry():

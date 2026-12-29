@@ -25,7 +25,7 @@ meta，任务健康度看 /generation/runs 列表，不入本总览）。
   其中 approved 行（pending 不进分母；merge 动作的行终态归 approved，
   pre 表整体即生成产出，closed/open 都是生成模式，v1 的 origin='generated'
   过滤随源表切换退役）；
-- evidence 覆盖率分母 = pre 总行数（evidence_json 非空且非 "[]" 计入
+- evidence 覆盖率分母 = pre 总行数（detail_json 解析后 evidence 非空计入
   分子）。
 
 分层红线：本模块纯读不写、不得 import fastapi（设计文档 §9.4，与
@@ -46,6 +46,7 @@ from tagplatform.capabilities.storage.models import (
     TagCatalog,
     TagDefine,
 )
+from tagplatform.services.generation.review_detail import parse_review_detail
 
 # 已终审的行状态（生成产出通过率的分母集合；pending 不计入。v2 行状态
 # 枚举只有 pending/approved/rejected——v1 的 merged 行状态退役：merge 是
@@ -101,15 +102,11 @@ def compute_metrics(session: Session) -> dict:
     )
     generated_pass_rate = _ratio(counts["approved"], generated_terminal)
 
-    # evidence 覆盖率：evidence_json 非空（非 NULL/""）且非 "[]" 的行占比
-    covered_tags = (
-        session.query(func.count(PreAssetTag.id))
-        .filter(
-            PreAssetTag.evidence_json.isnot(None),
-            PreAssetTag.evidence_json != "",
-            PreAssetTag.evidence_json != "[]",
-        )
-        .scalar()
+    # evidence 覆盖率：detail_json 解析后 evidence 非空的行占比
+    detail_values = [row[0] for row in session.query(PreAssetTag.detail_json)]
+    covered_tags = sum(
+        len(parse_review_detail(value).evidence) > 0
+        for value in detail_values
     )
     evidence_coverage = _ratio(covered_tags, total_pre)
 

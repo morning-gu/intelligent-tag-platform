@@ -17,6 +17,7 @@ tests/test_review_service.py 覆盖，本文件只钉 API 协议契约）：
 - 行形状含 target_type（本期恒 content）与 reviewer_id / review_comment。
 """
 
+import json
 from datetime import datetime, timezone
 
 from fastapi.testclient import TestClient
@@ -34,7 +35,32 @@ REVIEW_ITEM_KEYS = {"candidate_sources", "id", "asset_id", "asset_title", "tag_i
                     "mode", "tag_type", "confidence", "relevance",
                     "review_status", "target_type", "target_id", "target_name", "dir_id", "dir_name",
                     "dir_path", "evidence", "reviewer_id",
-                    "review_comment"}
+                    "review_comment", "description",
+                    "semantic_similarity_score", "content_relevance_score",
+                    "content_relevance_normalized_score", "content_relevance_reason",
+                    "evidence_sufficiency_score", "evidence_scores", "evidence_reasons",
+                    "semantic_quality_score", "semantic_quality_reason", "tag_value_score",
+                    "tag_value_scores", "tag_value_reasons", "quality_passed",
+                    "quality_decision_reason"}
+
+DETAIL_JSON = json.dumps({
+    "version": 1,
+    "evidence": [{
+        "scene_id": "s1", "start_ms": 0, "end_ms": 100,
+        "description": "证据", "url": None,
+    }],
+    "score_dimensions": {
+        "semantic_similarity": {"score": 0.83},
+        "content_relevance": {
+            "score": 4, "normalized_score": 0.75, "reason": "相关",
+        },
+        "evidence_sufficiency": {
+            "normalized_score": 0.875,
+            "scores": {"desc": 5, "dialogue": 4},
+            "reasons": {"desc": "描述", "dialogue": "台词"},
+        },
+    },
+}, ensure_ascii=False)
 
 
 def _seed_rows(client, count=1, origin="open") -> list[int]:
@@ -55,7 +81,7 @@ def _seed_rows(client, count=1, origin="open") -> list[int]:
                 origin=origin,
                 relevance_score=None,
                 confidence=0.8,
-                evidence_json="[]",
+                detail_json=None,
                 review_status="pending",
                 created_at=_NOW,
                 updated_at=_NOW,
@@ -226,7 +252,7 @@ def _seed_list_scene(client) -> dict[str, int]:
             base = dict(asset_id=asset_id, asset_name="悬疑片A" if asset_id == "a1" else "剧集B",
                         target_type="content",
                         target_id=asset_id, created_at=_NOW, updated_at=_NOW,
-                        review_status="pending", evidence_json="[]")
+                        review_status="pending", detail_json=None)
             base.update(kw)
             row = PreAssetTag(**base)
             s.add(row)
@@ -235,10 +261,9 @@ def _seed_list_scene(client) -> dict[str, int]:
 
         ids = {
             "r1": _row("a1", candidate_name="反转", origin="closed",
+                       candidate_description="候选描述", detail_json=DETAIL_JSON,
                        candidate_dir_id="dir_scene",
-                       confidence=0.3, relevance_score=None,
-                       evidence_json='[{"scene_id": "s1", "start_ms": 0, '
-                                     '"end_ms": 100, "description": "开场反转"}]'),
+                       confidence=0.3, relevance_score=None),
             "r2": _row("a1", tag_id="tag_action", origin="closed",
                        relevance_score=0.9, confidence=0.7),
             "r3": _row("a2", tag_id="tag_epic", origin="open", confidence=0.5,
@@ -278,7 +303,22 @@ def test_review_items_default_ordering_and_row_shape(client):
     assert r1["target_type"] == "content"
     assert r1["target_id"] == "a1"
     assert r1["evidence"] == [{"scene_id": "s1", "start_ms": 0, "end_ms": 100,
-                               "description": "开场反转", "url": None}]
+                               "description": "证据", "url": None}]
+    assert r1["description"] == "候选描述"
+    assert r1["semantic_similarity_score"] == 0.83
+    assert r1["content_relevance_score"] == 4
+    assert r1["content_relevance_normalized_score"] == 0.75
+    assert r1["content_relevance_reason"] == "相关"
+    assert r1["evidence_sufficiency_score"] == 0.875
+    assert r1["evidence_scores"] == {"desc": 5, "dialogue": 4}
+    assert r1["evidence_reasons"] == {"desc": "描述", "dialogue": "台词"}
+    assert r1["semantic_quality_score"] is None
+    assert r1["semantic_quality_reason"] is None
+    assert r1["tag_value_score"] is None
+    assert r1["tag_value_scores"] is None
+    assert r1["tag_value_reasons"] is None
+    assert r1["quality_passed"] is None
+    assert r1["quality_decision_reason"] is None
     r2 = by_id[ids["r2"]]
     assert r2["tag_id"] == "tag_action"
     assert r2["tag_name"] == "动作" and r2["tag_type"] == "val_fixed"
@@ -290,7 +330,24 @@ def test_review_items_default_ordering_and_row_shape(client):
     assert r3["origin"] == "open" and r3["review_status"] == "approved"
     r4 = by_id[ids["r4"]]
     assert r4["tag_type"] is None and r4["review_status"] == "rejected"
-    assert by_id[ids["r5"]]["mode"] == "open"
+    r5 = by_id[ids["r5"]]
+    assert r5["mode"] == "open"
+    assert r5["description"] is None
+    assert r5["evidence"] == []
+    assert r5["semantic_similarity_score"] is None
+    assert r5["content_relevance_score"] is None
+    assert r5["content_relevance_normalized_score"] is None
+    assert r5["content_relevance_reason"] is None
+    assert r5["evidence_sufficiency_score"] is None
+    assert r5["evidence_scores"] is None
+    assert r5["evidence_reasons"] is None
+    assert r5["semantic_quality_score"] is None
+    assert r5["semantic_quality_reason"] is None
+    assert r5["tag_value_score"] is None
+    assert r5["tag_value_scores"] is None
+    assert r5["tag_value_reasons"] is None
+    assert r5["quality_passed"] is None
+    assert r5["quality_decision_reason"] is None
 
 
 def test_review_items_filter_status(client):
@@ -389,14 +446,14 @@ def test_modify_rejected_on_catalog_row_and_synced_on_candidate_row(client):
         catalog_row = PreAssetTag(asset_id="a_mod", target_type="content",
                                   target_id="a_mod", tag_id="tag_action",
                                   origin="closed", confidence=0.8,
-                                  evidence_json="[]", review_status="pending",
+                                  detail_json=None, review_status="pending",
                                    created_at=_NOW, updated_at=_NOW)
         cand_row = PreAssetTag(asset_id="a_mod", target_type="content",
                                target_id="a_mod", tag_id=None,
                                candidate_name="原始新词", candidate_description="原始定义",
                                candidate_dir_id="dir_theme",
                                origin="open", confidence=0.7,
-                               evidence_json="[]", review_status="pending",
+                               detail_json=None, review_status="pending",
                                 created_at=_NOW, updated_at=_NOW)
         s.add_all([catalog_row, cand_row])
         s.flush()
@@ -435,7 +492,7 @@ def test_bad_evidence_degrades_to_empty_list(client):
         s.add(PreAssetTag(
             asset_id="a_bad", target_type="content", target_id="a_bad",
             candidate_name="坏证据行", origin="closed", confidence=0.4,
-            evidence_json='[{"scene_id": "s1"}]',  # 缺 start_ms/end_ms/description
+            detail_json='{"version": 1, "evidence": [{"scene_id": "s1"}]}',
             review_status="pending",
             created_at=_NOW, updated_at=_NOW))
         s.commit()
@@ -481,7 +538,7 @@ def test_review_items_hides_system_auto_rows(client):
             asset_id="a1", target_type="content", target_id="a1",
             tag_id="tag_revenge", candidate_name=None, candidate_dir_id=None,
             candidate_alias="报仇", origin="open",
-            relevance_score=0.9, confidence=0.99, evidence_json="[]",
+            relevance_score=0.9, confidence=0.99, detail_json=None,
             review_status="approved", reviewer_id="system",
             review_comment="系统自动并入库内标签「复仇」，原名「报仇」记为别名候选",
             created_at=_NOW, updated_at=_NOW))
@@ -503,13 +560,13 @@ def test_review_items_closed_ordered_by_confidence_desc(client):
             asset_id="a1", target_type="content", target_id="a1",
             tag_id=None, candidate_name="低相关闭环", candidate_dir_id="dir_genre",
             origin="closed", relevance_score=0.61, confidence=0.95,
-            evidence_json="[]", review_status="pending",
+            detail_json=None, review_status="pending",
             created_at=_NOW, updated_at=_NOW))
         s.add(PreAssetTag(
             asset_id="a1", target_type="content", target_id="a1",
             tag_id=None, candidate_name="暂无评分", candidate_dir_id="dir_genre",
             origin="closed", relevance_score=1.0, confidence=None,
-            evidence_json="[]", review_status="pending",
+            detail_json=None, review_status="pending",
             created_at=_NOW, updated_at=_NOW))
         s.commit()
 

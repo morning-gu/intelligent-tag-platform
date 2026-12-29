@@ -47,6 +47,7 @@ export interface ReviewItem extends CandidateProvenance {
   id: number
   asset_id: string
   asset_title: string | null
+  description?: string | null
   /** 库内已有标签 ID；非 null 表示命中库内标签——val_generalized（泛化值）
    * 行可修改实际值，其余不支持审核修改；null 表示库外新词候选。 */
   tag_id: string | null
@@ -58,6 +59,20 @@ export interface ReviewItem extends CandidateProvenance {
   tag_type: string | null
   confidence: number | null
   relevance: number | null
+  semantic_similarity_score?: number | null
+  content_relevance_score?: number | null
+  content_relevance_normalized_score?: number | null
+  content_relevance_reason?: string | null
+  evidence_sufficiency_score?: number | null
+  evidence_scores?: Record<string, number> | null
+  evidence_reasons?: Record<string, string> | null
+  semantic_quality_score?: number | null
+  semantic_quality_reason?: string | null
+  tag_value_score?: number | null
+  tag_value_scores?: Record<string, number> | null
+  tag_value_reasons?: Record<string, string> | null
+  quality_passed?: boolean | null
+  quality_decision_reason?: string | null
   review_status: string
   /** 挂载粒度：content / scene / character（由目录 applicable_scope 决定）。 */
   target_type: string

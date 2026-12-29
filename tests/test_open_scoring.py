@@ -80,8 +80,8 @@ def test_evidence_and_mapping():
         ({}, True),
         (dict(relevance=3), False),
         (dict(semantics=3), False),
-        (dict(values=(4, 1, 1)), False),
-        (dict(values=(3, 3, 3)), False),
+        (dict(values=(4, 1, 1)), True),
+        (dict(values=(3, 3, 3)), True),
         (dict(reason="仅s_2"), False),
         (dict(relevance=None), None),
         (dict(semantics=5, relevance=5.0, values=(5, 5, 5)), True),
@@ -855,7 +855,7 @@ def test_three_step_judge_isolates_film_and_eliminates_low_quality_early(content
                 else:
                     assert "仅评标签价值" in system and "semantics" not in system
                     assert "语义差" not in body and "语义依据" not in body
-                    rows = [quality_review(1, values=(4, 4, 3)), quality_review(2, values=(3, 3, 3))]
+                    rows = [quality_review(1, values=(4, 4, 3)), quality_review(2, values=(3, 2, 2))]
                     for row in rows:
                         del row["semantics"]
                 return LLMResponse(json.dumps({"reviews": rows}), {}, {}, True)
@@ -947,9 +947,10 @@ def test_quality_step_routes_prompt_and_weights_by_scope(content_fixture):
             system = messages[0]["content"]
             if system.startswith("## 开放标签纯文本质量评分"):
                 quality_prompts_seen.append(system)
-                # (pres=4, search=2, rec=1): content 加权 2.3 < 3 被淘汰，scene/character 加权 3.2 >= 3 通过
+                # (pres=3, search=3, rec=1): content 加权 2.4 < 3 且单维 < 4 被淘汰，
+                # scene/character 加权 3.0 >= 3 通过。
                 return LLMResponse(
-                    json.dumps({"reviews": [quality_review(1, semantics=4, values=(4, 2, 1))]}),
+                    json.dumps({"reviews": [quality_review(1, semantics=4, values=(3, 3, 1))]}),
                     {},
                     {},
                     True,
@@ -971,9 +972,9 @@ def test_quality_step_routes_prompt_and_weights_by_scope(content_fixture):
         for scope in ("content", "scene", "character")
         for step in ("semantics", "value")
     }
-    assert verdicts["c1"].score_pass is False and verdicts["c1"].value == 2.3
-    assert verdicts["s1"].score_pass is True and verdicts["s1"].value == 3.2
-    assert verdicts["ch1"].score_pass is True and verdicts["ch1"].value == 3.2
+    assert verdicts["c1"].score_pass is False and verdicts["c1"].value == 2.4
+    assert verdicts["s1"].score_pass is True and verdicts["s1"].value == 3.0
+    assert verdicts["ch1"].score_pass is True and verdicts["ch1"].value == 3.0
 
 
 def test_review_skips_value_and_relevance_after_semantic_failure(content_fixture):

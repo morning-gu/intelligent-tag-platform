@@ -8,6 +8,7 @@
 from collections import Counter
 
 from tagplatform.services.generation.base import Evidence, ProducedTag
+from tagplatform.services.generation.review_detail import open_review_projection
 from tagplatform.services.tags.open_scoring import normalize_key
 
 from .types import ASSET_MEME_DIR_PATH
@@ -114,6 +115,17 @@ def mount(spec, common, private, verdicts, matches, audit, *, content_cap=None, 
             candidate_description=None if hit else desc or None,
             relevance_score=match.similarity if match and audit.library["size"] else None,
             confidence=v.confidence,
+            **open_review_projection(
+                relevance=v.relevance,
+                relevance_reason=v.relevance_reason,
+                semantics=v.semantics,
+                semantics_reason=v.semantics_reason,
+                value=v.value,
+                value_scores=v.value_scores,
+                value_reasons=v.value_reasons,
+                score_pass=v.score_pass,
+                score_reason=v.score_reason,
+            ),
             evidence=evidence,
             level=level,
             target_type=level,
