@@ -240,7 +240,7 @@ def test_open_max_tags_quota_keyed_by_level(content_fixture):
     ]
     verdicts = {
         c.candidate_id: SimpleNamespace(
-            value=verdict_value, relevance=5, evidence_scene_ids=c.scenes,
+            value=verdict_value, semantics=5, relevance=5, evidence_scene_ids=c.scenes,
             confidence=0.9, relevance_reason="依据")
         for c, verdict_value in zip(
             common, [9.0, 8.9, 8.8, 8.7, 8.6, 8.5, 8.4, 1.0, 0.9, 0.85, 0.8])

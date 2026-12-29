@@ -151,6 +151,34 @@ def test_noise_does_not_count_toward_cluster_or_hide_membership():
     assert dropped[1]["noise_samples"] == 3 and dropped[1]["why"] == "未归入有效簇"
 
 
+def test_mount_quota_orders_by_value_semantics_relevance_then_similarity(content_fixture):
+    spec = make_spec(content_fixture, quota=4)
+    scores = [
+        # 候选、价值、语义准确性、内容相关性、库相似度
+        ("相似度高", 4.5, 4, 4, 0.3),
+        ("相似度低", 4.5, 4, 4, 0.1),
+        ("相关性高", 4.5, 4, 5, 0.4),
+        ("语义高", 4.5, 5, 4, 0.5),
+        ("价值高", 5.0, 4, 4, 0.6),
+    ]
+    common = []
+    verdicts = {}
+    matches = {}
+    for key, value, semantics, relevance, similarity in scores:
+        common.append(candidate(key, key, "stage2"))
+        verdicts[key] = SimpleNamespace(
+            value=value, semantics=semantics, relevance=relevance,
+            evidence_scene_ids=("second",), confidence=0.9, relevance_reason="取证",
+        )
+        matches[key] = AlignmentResult("new", similarity)
+    audit = PipelineAudit("asset", "task", "m", "j", library=dict(size=1, truncated=[]))
+
+    output = mount(spec, common, [], verdicts, matches, audit)
+
+    assert [tag.tag_name for tag in output] == ["价值高", "语义高", "相关性高", "相似度低"]
+    assert audit.library["truncated"] == ["相似度高"]
+
+
 def test_replacement_and_limits(content_fixture):
     spec = make_spec(content_fixture, quota=1)
     common = [
@@ -168,6 +196,7 @@ def test_replacement_and_limits(content_fixture):
     verdicts = {
         r.candidate_id: SimpleNamespace(
             value=5 - i * 0.1,
+            semantics=5,
             relevance=5,
             evidence_scene_ids=("second", spec.content.content.scenes[0].scene_id),
             confidence=0.9,
@@ -630,6 +659,7 @@ def test_mount_quotas_per_target_and_multi_scene_same_tag(content_fixture):
     verdicts = {
         c.candidate_id: SimpleNamespace(
             value=5.0 - i * 0.1,
+            semantics=5,
             relevance=5,
             evidence_scene_ids=c.scenes,
             confidence=0.9,
