@@ -1,0 +1,18 @@
+frontend/src/pages/review/ReviewCenter.css
+  h_f5d871ef8629d3 1-171
+frontend/src/pages/review/ReviewCenter.test.tsx
+  h_f5d871ef8629d3 164-169,189-193,213,215,222,227,230,285,296,298,314,327-363,369,385,398,412,459,490,522-523,543-544,560,563,567-569,596-598,601
+frontend/src/pages/review/ReviewCenter.tsx
+  h_f5d871ef8629d3 1-4,9,44,50-77,82-83,121-122,128-130,132-134,142,146,148-157,263-265,294-308,329-330,333-556,698,703-712
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "00efd6896c5f187e0fb3a876be00c5afa09586d4",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
