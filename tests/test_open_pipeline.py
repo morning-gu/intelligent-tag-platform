@@ -214,11 +214,14 @@ def test_stage2_sees_all_merged_tags_but_judge_never_backfills(tmp_path, content
                 assert "、second）" in context
                 assert ("人物冲突（来源场景：" in context) == (not small)
                 response.content = '{"tags":[]}'
-            elif ":judge:" in run_id and ":q:" not in run_id:
+            elif ":judge:" in run_id:
                 data = json.loads(response.content)
-                calls.extend(r["tag"] for r in data["reviews"])
+                # 三轮评分：语义/价值质量轮按候选编号 id 键返回且无相关性，
+                # 只有相关性轮行携带 tag，统计后压分淘汰。
+                calls.extend(r["tag"] for r in data["reviews"] if "tag" in r)
                 for review in data["reviews"]:
-                    review["relevance"]["score"] = 1
+                    if "relevance" in review:
+                        review["relevance"]["score"] = 1
                 response.content = json.dumps(data)
             return response
 
@@ -277,11 +280,12 @@ def test_judge_mount_and_blind_review(tmp_path, content_fixture, monkeypatch):
                 for word in ("secret", "生成侧提示", "web_derived", "stage1")
             )
             response = super().complete(messages, run_id)
-            if ":q:" not in run_id:
-                payload = json.loads(response.content)
-                for r in payload["reviews"]:
+            # 相关性轮行携带 relevance；质量轮（语义/价值）按编号键返回无此键。
+            payload = json.loads(response.content)
+            for r in payload["reviews"]:
+                if "relevance" in r:
                     r["relevance"]["reason"] = scene_id
-                response.content = json.dumps(payload)
+            response.content = json.dumps(payload)
             return response
 
     rows = [
