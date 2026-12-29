@@ -964,6 +964,8 @@ def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
                      else [s for s in scenes
                            if s.scene_id in spec.eval_scene_ids])
     a, b, c = cfg.sf_weights
+    # ---- 两池批参数（v19 外提为 worker 闭包共享的只读量；批参数是
+    # 含 tag_id 的 dict 列表——_verdict_tag_dirs 契约） ----
     scene_on = bool(scene_pool and scenes)
     character_on = bool(character_pool and characters)
     scene_batch_dicts = ([{"tag_id": c.tag_id} for c in scene_pool]
@@ -980,6 +982,7 @@ def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
             len(characters), len(character_pool))
 
     def _score_scene_anchor(scene):
+        """单场景锚点（v19：原循环体搬出；空过门集提前返回）。"""
         anchor_rows: list[SelectionRow] = []
         anchor_verdicts: dict[tuple[str, str, str], dict] = {}
         anchor_leg_scores: dict[tuple[str, str, str], dict[str, int]] = {}
@@ -1040,6 +1043,8 @@ def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
             evidence = extract_evidence(verdict["reason"],
                                         scenes_by_id)
             if not evidence:
+                # 拍板 7：场景级空证据兜底为挂载场景（时间段 = 该
+                # 场景 start_ms/end_ms，description = reason）
                 evidence = [Evidence(
                     scene_id=scene.scene_id,
                     start_ms=scene.time_range.start_ms,
@@ -1068,6 +1073,7 @@ def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
                 anchor_leg_scores, anchor_leg_reasons, dropped)
 
     def _score_character_anchor(character):
+        """单角色锚点（v19：原循环体搬出；空过门集提前返回）。"""
         anchor_rows: list[SelectionRow] = []
         anchor_verdicts: dict[tuple[str, str, str], dict] = {}
         anchor_leg_scores: dict[tuple[str, str, str], dict[str, int]] = {}
@@ -1151,11 +1157,25 @@ def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
     verdict_by_key: dict[tuple[str, str, str], dict] = {}
     leg_scores_by_key: dict[tuple[str, str, str], dict[str, int]] = {}
     leg_reasons_by_key: dict[tuple[str, str, str], dict[str, str]] = {}
+    # ---- 锚点清单（v19）：场景锚点全部在前、角色在后 ----
+    jobs: list[tuple] = []
+    if scene_on:
+        jobs.extend((_score_scene_anchor, s) for s in scored_scenes)
+    if character_on:
+        jobs.extend((_score_character_anchor, ch) for ch in characters)
+    rows: list[SelectionRow] = []
+    verdict_by_key: dict[tuple[str, str, str], dict] = {}
+    leg_scores_by_key: dict[tuple[str, str, str], dict[str, int]] = {}
+    leg_reasons_by_key: dict[tuple[str, str, str], dict[str, str]] = {}
     sevi_by_key: dict[tuple[str, str, str], float] = {}
     dropped_gate = 0
     if not jobs:
         return (rows, verdict_by_key, sevi_by_key, leg_scores_by_key,
                 leg_reasons_by_key, dropped_gate)
+    # ---- 执行（v19）：inner_concurrency ≤1 或单锚点走串行路径（与
+    # v18 逐字节同口径）；否则锚点级线程池。取消 ContextVar 经逐
+    # job copy_context() 传播（Context.run 禁止同一 context 对象跨
+    # 线程复用——每 job 独立拷贝，scheduling.py 同款先例） ----
     if cfg.inner_concurrency <= 1 or len(jobs) == 1:
         results = [worker(anchor) for worker, anchor in jobs]
     else:

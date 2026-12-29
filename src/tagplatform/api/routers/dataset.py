@@ -139,6 +139,9 @@ def upload_archive(
             status_code=422,
             detail=f"不支持的压缩包格式：{name or '（未命名）'}（支持 .zip / .rar）")
 
+    # 流式落盘临时文件（UploadFile 实际是 SpooledTemporaryFile，大包会
+    # 溢出内存 spool 到磁盘；这里再显式落盘是为了交给 zipfile/rarfile
+    # 一个真实路径，并顺便量体积）
     tmp_fd, tmp_path_str = tempfile.mkstemp(suffix=suffix)
     tmp_path = Path(tmp_path_str)
     total = 0

@@ -239,6 +239,7 @@ def upload_dataset_archive(
             status_code=500,
             detail=f"解压目标目录冲突，请重试上传：{dest_root}") from None
     finally:
+        # 临时压缩包文件使命结束（解压产物已在 dest_root）
         try:
             archive_path.unlink(missing_ok=True)
         except OSError:

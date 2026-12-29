@@ -280,8 +280,10 @@ def test_stage2_sees_all_merged_tags_but_judge_never_backfills(tmp_path, content
                 assert "、second）" in context
                 assert ("人物冲突（来源场景：" in context) == (not small)
                 response.content = '{"tags":[]}'
-            elif messages[0]["content"].startswith("## 开放标签评分"):
+            elif ":judge:" in run_id:
                 data = json.loads(response.content)
+                # 三轮评分：语义/价值质量轮按候选编号 id 键返回且无相关性，
+                # 只有相关性轮行携带 tag，统计后压分淘汰。
                 calls.extend(r["tag"] for r in data["reviews"] if "tag" in r)
                 for review in data["reviews"]:
                     if "relevance" in review:

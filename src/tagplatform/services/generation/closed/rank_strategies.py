@@ -132,6 +132,8 @@ def rank_relevance_est(spec, llm, cfg, candidates, by_id,
             continue
         passing.append(verdict)
     visual_on = _visual_leg_on(cfg, spec)
+    # 三腿经 score_evidence_legs 腿间+批级扁平化并行（2027-01 拍板），
+    # 总在飞数 ≤ cfg.inner_concurrency
     legs = ["desc", "dialogue"] + (["visual"] if visual_on else [])
     evi_by_leg = score_evidence_legs(llm, spec, passing, legs, cfg, trace)
     desc_verdicts = evi_by_leg.get("desc", [])
