@@ -752,6 +752,11 @@
   overflow-wrap: anywhere;
 }
 
+.crw-evidence-score-lines > span {
+  display: block;
+  line-height: 1.65;
+}
+
 .crw-tag-detail-wide {
   grid-column: 1 / -1;
 }

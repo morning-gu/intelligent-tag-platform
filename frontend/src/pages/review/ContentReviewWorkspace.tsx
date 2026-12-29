@@ -117,21 +117,20 @@ function formatPercent(value: number): string {
   return `${Math.round(value * 100)}%`
 }
 
-function formatScoreRecord(
+function formatEvidenceScoreLines(
   scores: Record<string, number>,
   reasons?: Record<string, string> | null,
-): string {
+): string[] {
   const entries = Object.entries(scores)
-  if (entries.length === 0) return NOT_PRODUCED
+  if (entries.length === 0) return [NOT_PRODUCED]
   return entries
     .map(([key, score]) => {
       const label = EVIDENCE_LEG_LABELS[key] ?? key
       const reason = reasons?.[key]?.trim()
       return reason === undefined || reason === ''
-        ? `${label} ${score}`
-        : `${label} ${score}：${reason}`
+        ? `${label}(${score})`
+        : `${label}(${score}): ${reason}`
     })
-    .join(' / ')
 }
 
 function formatQualityPassed(passed: boolean): string {
@@ -756,11 +755,13 @@ export default function ContentReviewWorkspace() {
                     {evidenceDimensionApplicable && (
                       <div className="crw-tag-detail-wide">
                         <span>证据明细评分</span>
-                        <p>
-                          {formatScoreRecord(
+                        <p className="crw-evidence-score-lines">
+                          {formatEvidenceScoreLines(
                             selectedTag.evidence_scores ?? {},
                             selectedTag.evidence_reasons,
-                          )}
+                          ).map((line) => (
+                            <span key={line}>{line}</span>
+                          ))}
                         </p>
                       </div>
                     )}

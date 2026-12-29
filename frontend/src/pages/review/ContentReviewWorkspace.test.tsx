@@ -430,9 +430,8 @@ describe('ContentReviewWorkspace', () => {
 
     expect(await screen.findByText('职场')).toBeInTheDocument()
     expect(screen.getByText('证据充分性').parentElement).toHaveTextContent('88%')
-    expect(
-      screen.getByText('场景描述 5：描述证据 / 场景台词 4：台词证据'),
-    ).toBeInTheDocument()
+    expect(screen.getByText('场景描述(5): 描述证据')).toBeInTheDocument()
+    expect(screen.getByText('场景台词(4): 台词证据')).toBeInTheDocument()
     expect(screen.queryByText('语义质量')).toBeNull()
     expect(screen.queryByText('标签价值')).toBeNull()
     expect(screen.queryByText('质量决策')).toBeNull()
