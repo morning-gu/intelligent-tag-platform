@@ -34,6 +34,7 @@ MockLLM（哈希分与生成同键同分）+ 固定核验判定，期望值按
 import json
 import math
 import re
+import threading
 
 import pytest
 from conftest import MOCK_EMBEDDER, MOCK_LLM
@@ -270,6 +271,11 @@ class _ScriptedConfLLM:
     IndexError 被上层降级吞掉、测试静默变红转绿）。消息取文本走
     _extract_text 口径（纯文本与多模态 parts 两种形态兼容——Ccons/Cver
     有帧时消息带关键帧 parts）。
+
+    线程安全（2027-01 confidence 并行）：计数器 += 经锁原子化；轮序
+    口径「按调用计」依赖串行序——本桩现仅用于单标签用例（串行路径
+    零漂移），多标签并行用例须用按 prompt 解析的桩（如
+    _MockScorerVerifyLLM 委托 MOCK_LLM 按哈希键分）。
     """
 
     def __init__(self, rounds: list[dict[str, int]] | None = None,
@@ -281,6 +287,7 @@ class _ScriptedConfLLM:
                         else {"modalities": {
                             "content": {"r": 1, "sufficiency": "充分",
                                         "t": 4, "v": 4}}})
+        self._lock = threading.Lock()
         self.re_calls = 0
         self.verify_calls = 0
 
@@ -289,19 +296,21 @@ class _ScriptedConfLLM:
     def complete(self, messages, run_id, json_mode=True):
         text = _extract_text(messages)
         if "## 证据核验" in text:
-            self.verify_calls += 1
+            with self._lock:
+                self.verify_calls += 1
             return LLMResponse(
                 content=json.dumps(self._verify, ensure_ascii=False),
                 usage={}, raw={}, ok=True)
         if "# 评分标准" in text and "# 标签列表" in text:
-            round_scores = self._rounds[
-                (self.re_calls // len(self._legs)) % len(self._rounds)]
+            with self._lock:
+                round_scores = self._rounds[
+                    (self.re_calls // len(self._legs)) % len(self._rounds)]
+                self.re_calls += 1
             item = {
                 "tag_id": _scorer_tag_id(text),
                 "score": round_scores[_scorer_leg(text)],
                 "reason": "重评判定理由",
             }
-            self.re_calls += 1
             return LLMResponse(content=json.dumps({"tags": [item]},
                                                   ensure_ascii=False),
                                usage={}, raw={}, ok=True)
@@ -332,17 +341,20 @@ class _MockScorerVerifyLLM:
                         else {"modalities": {
                             "content": {"r": 1, "sufficiency": "充分",
                                         "t": 4, "v": 4}}})
+        self._lock = threading.Lock()
         self.evi_calls = 0
         self.verify_calls = 0
 
     def complete(self, messages, run_id, json_mode=True):
         text = _extract_text(messages)
         if "## 证据核验" in text:
-            self.verify_calls += 1
+            with self._lock:
+                self.verify_calls += 1
             return LLMResponse(
                 content=json.dumps(self._verify, ensure_ascii=False),
                 usage={}, raw={}, ok=True)
-        self.evi_calls += 1
+        with self._lock:
+            self.evi_calls += 1
         return MOCK_LLM.complete(messages, run_id)
 
 
@@ -529,17 +541,24 @@ def test_apply_confidence_threads_applicability_reason(session, tmp_path):
     llm = _ReasonCaptureLLM()
     apply_confidence([*produced, tag_without], spec, "理由贯通", session, llm,
                      report_dir=tmp_path / "reason-out")
-    # 逐标签一次核验调用，序 = 入参序（produced 在前、None 臂殿后）
+    # 逐标签一次核验调用。标签并行（2027-01 全并行）下完成序不确定，
+    # 配对按内容不按序：各 prompt 含各自 reason 行（reason 按 tag_id
+    # 唯一），None 臂按「无打分理由行」识别。
     assert len(llm.verify_prompts) == len(produced) + 1
-    for tag, text in zip(produced, llm.verify_prompts):
-        assert f"打分理由：{tag.applicability_reason}" in text
+    for tag in produced:
+        matched = [text for text in llm.verify_prompts
+                   if f"打分理由：{tag.applicability_reason}" in text]
+        assert len(matched) == 1
+        text = matched[0]
         # 行位置：标签描述/别名行之后、证据条目之前
         assert text.index("标签描述：") < text.index("打分理由：")
         if tag.evidence:
             assert text.index("打分理由：") < text.index("证据条目：")
     # None 臂：核验材料无「打分理由：」行（核验常量 prose 亦提及打分
-    # 理由，行存在性按行首全角冒号锚定）
-    assert "打分理由：" not in llm.verify_prompts[-1]
+    # 理由，行存在性按行首全角冒号锚定）——恰好一条无理由行的 prompt
+    none_arm = [text for text in llm.verify_prompts
+                if "打分理由：" not in text]
+    assert len(none_arm) == 1
 
 
 def test_apply_confidence_full_flow(session, tmp_path, monkeypatch):
@@ -1037,6 +1056,49 @@ def test_confidence_none_config_matches_settings(session, tmp_path,
         w[0] * c_cons + w[1] * 0.75 + w[2] * c_mod)
     assert conf_none == pytest.approx(
         w[0] * c_cons + w[1] * 0.75 + w[2] * c_mod)
+
+
+def test_confidence_parallel_matches_serial(session, tmp_path):
+    """置信度全并行（2027-01）：同一输入 inner_concurrency=1（串行）与
+    4（标签级线程池）输出全等——结果按提交序合并（报告渲染顺序不变），
+    confidence 覆写一致。多标签（2 条）确保并行路径真实触发；桩走
+    _MockScorerVerifyLLM（哈希分按键无序，线程安全计数）。"""
+    from tagplatform.services.content.content_io import load_content
+    from tagplatform.services.generation.assemble import build_spec, load_assembly_context
+
+    _seed_catalog(session)
+    content = load_content(json.dumps(_CONTENT_DATA, ensure_ascii=False))
+    context = load_assembly_context("closed", "{}")
+
+    def fresh_tags() -> list[ProducedTag]:
+        tag_a = _conf_tag(0.75)
+        tag_b = _conf_tag(0.6)
+        tag_b.tag_id = "tag_g_01"
+        tag_b.tag_name = "类型标签1"
+        return [tag_a, tag_b]
+
+    def run(inner_concurrency: int):
+        spec = build_spec(context, content=content, task_id="conf_par",
+                          asset_id="asset_x", run_id="conf_par:run1")
+        spec.closed_config = ClosedRunConfig(
+            inner_concurrency=inner_concurrency)
+        llm = _MockScorerVerifyLLM()
+        tags = fresh_tags()
+        out_dir = tmp_path / f"par-{inner_concurrency}"
+        results = apply_confidence(tags, spec, "并行等价", session, llm,
+                                   report_dir=out_dir)
+        return results, [t.confidence for t in tags], llm
+
+    results_s, conf_s, llm_s = run(1)
+    results_c, conf_c, llm_c = run(4)
+    assert len(results_s) == len(results_c) == 2
+    # 整行按序相等（提交序合并）+ confidence 覆写一致
+    assert results_s == results_c
+    assert conf_s == pytest.approx(conf_c)
+    # 并行路径真实触发：串行臂/并行臂各自调用计数完整（2 标签 ×
+    # 重评 2 轮 × 2 腿 = 8；核验每标签 1 次 = 2）
+    assert llm_s.evi_calls == llm_c.evi_calls == 8
+    assert llm_s.verify_calls == llm_c.verify_calls == 2
 
 
 def test_config_for_spec_helpers_consistent(monkeypatch):

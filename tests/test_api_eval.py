@@ -2203,6 +2203,26 @@ def test_movie_detail_theta_query(client):
 # 次）+ 编造 1（zz）+ 全局上限 M=10 → 漏斗十键手算基准 _FUNNEL 钉死
 _TRACE = {
     "max_tags": 10,
+    "stage_usage": {  # v19 四阶段 token 用量（MovieTraceOut 透出口）
+        "recall": {"calls": 3, "prompt_tokens": 300,
+                   "completion_tokens": 150},
+        "relevance": {"calls": 2, "prompt_tokens": 200,
+                       "completion_tokens": 100},
+        "evidence": {"calls": 4, "prompt_tokens": 400,
+                     "completion_tokens": 200},
+        "confidence": {"calls": 1, "prompt_tokens": 100,
+                       "completion_tokens": 50},
+    },
+    "stage_timing": {  # v20 阶段耗时（StageTimingOut 透出口）
+        "recall": {"calls": 3, "total_ms": 3000, "min_ms": 800,
+                   "max_ms": 1200},
+        "relevance": {"calls": 2, "total_ms": 2000, "min_ms": 900,
+                      "max_ms": 1100},
+        "evidence": {"calls": 4, "total_ms": 4000, "min_ms": 900,
+                     "max_ms": 1200},
+        "confidence": {"calls": 1, "total_ms": 500, "min_ms": 500,
+                       "max_ms": 500},
+    },
     "candidates": [
         {"tag_id": "t1", "tag_name": "悬疑", "dir_id": "d1", "recall": 0.8,
          "batch": 1, "outcome": "kept", "applicability": 2, "sf": 0.9},
@@ -2273,6 +2293,8 @@ def test_movies_endpoints_carry_trace_fields(client):
         "batches": _TRACE["batches"],
         "fabricated": ["zz"],
         "max_tags": 10,
+        "stage_usage": _TRACE["stage_usage"],
+        "stage_timing": _TRACE["stage_timing"],
     }
     assert detail["misses"] == [{"tag_id": "t7", "tag_name": "喜剧",
                                  "gt_score": 0.85, "miss_theta2": True,
@@ -3455,7 +3477,9 @@ def test_config_defaults_endpoint(client):
     rrf_k 取质量档缺省（拍板 9，与起跑解析同源 resolve_eval_config）；
     v1 的 recall_mode/generate_recall 两键随策略清单退役；scorer 组仅
     两键（臂选择键 Phase 5 已退役）；含顶层 strategy——缺省 pipeline；
-    enabled=False（D1）；权重为归一化最短十进制串。"""
+    enabled=False（D1）；权重为归一化最短十进制串；inner_concurrency
+    为片内并发旋钮缺省（锚点池 + confidence 标签池共用，2027-01 全并行
+    拍板）。"""
     _seed_dataset_and_library(client)
     r = client.get(f"{_BASE}/config-defaults")
     assert r.status_code == 200, r.text
@@ -3465,7 +3489,8 @@ def test_config_defaults_endpoint(client):
         "frame_budget", "ranking_strategies", "retention", "rrf_k",
         "max_tags", "selection_threshold", "sf_weights", "gate_threshold",
         "enabled", "weights", "variance_tolerance", "fusion_j",
-        "relevance_batch", "scorer_evi_weights", "strategy"}
+        "relevance_batch", "scorer_evi_weights", "strategy",
+        "inner_concurrency"}
     # 打标策略缺省 = 多腿打分（起跑表单的缺省选中项；与实际起跑解析同一个
     # resolve_eval_config）
     assert body["strategy"] == "pipeline"
@@ -3477,6 +3502,9 @@ def test_config_defaults_endpoint(client):
     # scorer 组缺省展示（与起跑解析同源 resolve_eval_config）
     assert body["relevance_batch"] == 10
     assert body["scorer_evi_weights"] == "0.5,0.5,0.0"
+    # 片内并发缺省 = settings.closed_inner_concurrency（测试环境 Settings
+    # 缺省 4）
+    assert body["inner_concurrency"] == 4
     # v2 缺省 = 质量档（拍板 9）
     assert body["recall_strategies"] == [
         {"type": "vector_global", "top_k": 50},

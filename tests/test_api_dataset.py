@@ -278,6 +278,224 @@ def test_requires_login_401(client):
 
     anon = TestClient(client.app)  # 不进 lifespan、不登录
     assert anon.get("/api/v1/dataset/root").status_code == 401
+
+
+# ---------------------------------------------------------------- 压缩包上传
+
+
+def _make_zip(path: Path, files: dict[str, str]) -> Path:
+    """造测试 zip：{压缩包内路径: 文本内容}。"""
+    import zipfile
+
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, content in files.items():
+            zf.writestr(name, content)
+    return path
+
+
+def _movie_content(tt: str, title: str) -> str:
+    return _UPSTREAM_TEMPLATE.format(tt=tt, title=title)
+
+
+def _upload(client, archive_path: Path, name: str | None = None):
+    """POST /dataset/upload 的 multipart 包装。"""
+    with open(archive_path, "rb") as f:
+        return client.post(
+            "/api/v1/dataset/upload",
+            files={"archive": (name or archive_path.name, f)},
+        )
+
+
+def test_upload_zip_valid_switches_root(client, tmp_path):
+    """合规 zip（根下直接 data/）→ 200；根自动切到产物目录；资产可列出。"""
+    zip_path = _make_zip(tmp_path / "batch.zip", {
+        "data/tt0000001/content.json": _movie_content("tt0000001", "A Movie"),
+        "data/tt0000002/content.json": _movie_content("tt0000002", "B Movie"),
+    })
+    resp = _upload(client, zip_path)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["asset_ids"] == ["tt0000001", "tt0000002"]
+    assert body["root"] == body["dataset_root"]
+
+    # 根已自动切换（is_default=false），读路径即时跟随
+    root_resp = client.get("/api/v1/dataset/root")
+    assert root_resp.json() == {"root": body["root"], "is_default": False}
+    ids = [a["asset_id"] for a in client.get("/api/v1/dataset/assets").json()]
+    assert ids == ["tt0000001", "tt0000002"]
+
+
+def test_upload_zip_wrapper_dir_stripped(client, tmp_path):
+    """一层包裹目录（<压缩包名>/data/）→ 智能剥离后正常切根。"""
+    zip_path = _make_zip(tmp_path / "wrapped.zip", {
+        "batch-root/data/tt0000001/content.json":
+            _movie_content("tt0000001", "A Movie"),
+    })
+    resp = _upload(client, zip_path)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["asset_ids"] == ["tt0000001"]
+    # 返回的 root 是含 data/ 的那一层（包裹层 batch-root 已剥掉）
+    assert resp.json()["root"].endswith("batch-root")
+
+
+def test_upload_rejects_bad_extension_422(client, tmp_path):
+    """非 zip/rar 后缀（.7z / 无后缀 / .tar.gz）→ 422。"""
+    from io import BytesIO
+
+    for name in ("batch.7z", "noext", "batch.tar.gz"):
+        resp = client.post("/api/v1/dataset/upload",
+                           files={"archive": (name, BytesIO(b"x"))})
+        assert resp.status_code == 422, name
+        assert "不支持的压缩包格式" in resp.json()["detail"]
+
+
+def test_upload_no_data_dir_422(client, tmp_path):
+    """zip 里没有 data/ 目录 → 422 带原因，不切根，无残骸。"""
+    zip_path = _make_zip(tmp_path / "nodata.zip", {
+        "movies/tt0000001/content.json": _movie_content("tt0000001", "A Movie"),
+    })
+    before = client.get("/api/v1/dataset/root").json()
+    resp = _upload(client, zip_path)
+    assert resp.status_code == 422
+    assert "data/" in resp.json()["detail"]
+    # 失败零副作用：根不变更，uploads 目录无残骸
+    assert client.get("/api/v1/dataset/root").json() == before
+    uploads = Path(client.app.state.settings.output_root) / "uploads"
+    assert not uploads.exists() or not any(uploads.iterdir())
+
+
+def test_upload_empty_data_no_loadable_assets_422(client, tmp_path):
+    """data/ 存在但零可加载资产（无 content.json / 全坏 JSON）→ 422。"""
+    zip_path = _make_zip(tmp_path / "empty.zip", {
+        "data/tt_empty/keep.txt": "不是 content.json",
+        "data/tt_bad/content.json": '{"schema_version": 截断的坏 JSON',
+    })
+    resp = _upload(client, zip_path)
+    assert resp.status_code == 422
+    assert "可加载资产" in resp.json()["detail"]
+
+
+def test_upload_zip_slip_rejected_422(client, tmp_path):
+    """zip-slip 条目（../evil.txt）→ 422 拒收整包，解压目标无越界文件。"""
+    import zipfile
+
+    zip_path = tmp_path / "evil.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("data/tt0000001/content.json",
+                    _movie_content("tt0000001", "A Movie"))
+        zf.writestr("../evil.txt", "越界内容")
+    resp = _upload(client, zip_path)
+    assert resp.status_code == 422
+    assert "不安全路径" in resp.json()["detail"]
+    # 蜜罐：解压根之外的 tmp 层未被写入
+    assert not (tmp_path / "evil.txt").exists()
+
+
+def test_upload_rar_valid(client, tmp_path):
+    """合规 rar（RAR5 store 条目）→ 200 切根，走 rarfile 纯 Python 路径。
+
+    样本为手工构造的最小 RAR5（store 未压缩条目）：rarfile 4.x 的纯
+    Python 解析器无需外部工具即可列目录 + 读内容，故本用例在无 7z/
+    unrar 后端的裸机 CI 上也能回归（压缩/solid 条目才需要外部后端）。
+    """
+    rar = _make_rar5(tmp_path / "batch.rar", {
+        "data/tt0000001/content.json": _movie_content("tt0000001", "A Movie"),
+        "data/tt0000002/content.json": _movie_content("tt0000002", "B Movie"),
+    })
+    resp = _upload(client, rar)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["asset_ids"] == ["tt0000001", "tt0000002"]
+    assert body["root"] == body["dataset_root"]
+    ids = [a["asset_id"] for a in client.get("/api/v1/dataset/assets").json()]
+    assert ids == ["tt0000001", "tt0000002"]
+
+
+def _rar5_vint(n: int) -> bytes:
+    """RAR5 vint 编码（7bit 一段，高位续传标记）。"""
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _rar5_block(block_type: int, payload: bytes,
+                data: bytes | None = None) -> bytes:
+    """RAR5 块：CRC32 + vint(hdrlen) + type + flags + [vint(datalen)] + payload。
+
+    CRC 覆盖 vint(hdrlen) 起的整个头（即 rarfile 校验的 hdata[4:]）。
+    """
+    import struct
+    import zlib
+
+    flags = 0x0002 if data is not None else 0x0000  # 0x02 = data area
+    body = _rar5_vint(block_type) + _rar5_vint(flags)
+    if data is not None:
+        body += _rar5_vint(len(data))
+    body += payload
+    hdata = _rar5_vint(len(body)) + body
+    crc = zlib.crc32(hdata) & 0xFFFFFFFF
+    return struct.pack("<I", crc) + hdata + (data or b"")
+
+
+def _rar5_file_block(name: str, content: bytes) -> bytes:
+    """RAR5 文件块（store 条目：file_flags 带 CRC32，无 mtime/unix 权限）。"""
+    import struct
+    import zlib
+
+    payload = (_rar5_vint(0x0004)  # file_flags: HAS_CRC32
+               + _rar5_vint(len(content))  # file_size（未压缩）
+               + _rar5_vint(0x20)  # mode = 0x20（普通文件）
+               + struct.pack("<I", zlib.crc32(content) & 0xFFFFFFFF)
+               + _rar5_vint(0)  # compression flags = store
+               + _rar5_vint(0)  # host os = Windows
+               + _rar5_vint(len(name.encode("utf-8")))
+               + name.encode("utf-8"))
+    return _rar5_block(2, payload, data=content)  # type 2 = file
+
+
+def _make_rar5(path: Path, files: dict[str, str]) -> Path:
+    """手工构造最小 RAR5 store 压缩包（{压缩包内路径: 文本内容}）。
+
+    结构：签名 + main header（payload=vint(main_flags=0)）+ 文件块们。
+    RAR5 格式没有公开的压缩算法规范，但 store（未压缩）条目只涉及
+    块结构与 CRC——可完整自造，测试不依赖外部样本或本机解压工具。
+    """
+    out = b"\x52\x61\x72\x21\x1a\x07\x01\x00"  # RAR5 签名
+    out += _rar5_block(1, _rar5_vint(0))  # type 1 = main header
+    for name, text in files.items():
+        out += _rar5_file_block(name, text.encode("utf-8"))
+    path.write_bytes(out)
+    return path
+
+
+def test_upload_admin_only_403(client, tmp_path):
+    """非 admin 上传 → 403。"""
+    zip_path = _make_zip(tmp_path / "batch.zip", {
+        "data/tt0000001/content.json": _movie_content("tt0000001", "A Movie"),
+    })
+    become_reviewer(client)
+    resp = _upload(client, zip_path)
+    assert resp.status_code == 403
+
+
+def test_upload_requires_login_401(client, tmp_path):
+    """未登录上传 → 401。"""
+    from fastapi.testclient import TestClient
+
+    zip_path = _make_zip(tmp_path / "batch.zip", {
+        "data/tt0000001/content.json": _movie_content("tt0000001", "A Movie"),
+    })
+    anon = TestClient(client.app)
+    with open(zip_path, "rb") as f:
+        resp = anon.post("/api/v1/dataset/upload",
+                         files={"archive": ("batch.zip", f)})
+    assert resp.status_code == 401
     assert anon.get("/api/v1/dataset/assets").status_code == 401
     assert anon.get(
         "/api/v1/dataset/assets/tt0000001").status_code == 401

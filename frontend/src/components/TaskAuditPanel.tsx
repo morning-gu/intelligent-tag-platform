@@ -31,6 +31,7 @@ import { FunnelBars } from './ClosedEvalMovieTable'
 import { OpenGenerationAudit } from './OpenEvalMovieAudit'
 import { OpenJudgeSection } from './OpenReportPresentation'
 import { DownloadIcon } from './ui/Icons'
+import type { StageTiming, StageUsage } from '../api/generationRuns'
 
 const NA = '—'
 
@@ -297,6 +298,95 @@ function ClosedConfidenceDetail({ row }: { row: ClosedTagConfidenceAudit }) {
   )
 }
 
+const STAGE_LABELS: Record<string, string> = {
+  recall: '召回（recall）',
+  relevance: '相关性打分（relevance）',
+  evidence: '证据打分（evidence）',
+  confidence: '置信度（confidence）',
+}
+
+function fmtTokens(v: number): string {
+  return v.toLocaleString('en-US')
+}
+
+/** 四阶段 token 用量行（v19）：usage 为该阶段累计；total 恒非空对象
+ * （调用方负责判空跳过整节）。缺阶段由后端口径=未上报=零，不渲染行。
+ * timing（v20 埋点）缺省不渲染——旧 run 快照无该键。 */
+function StageUsageRow({
+  label,
+  usage,
+  timing,
+}: {
+  label: string
+  usage: StageUsage
+  timing?: StageTiming
+}) {
+  const total = usage.prompt_tokens + usage.completion_tokens
+  const avgMs = timing && timing.calls > 0 ? Math.round(timing.total_ms / timing.calls) : null
+  return (
+    <div className="ui-subpanel" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+      <Typography.Text strong style={{ minWidth: 190, fontSize: 12.5 }}>
+        {label}
+      </Typography.Text>
+      <span className="ui-num" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+        {`调用 ${fmtTokens(usage.calls)} 次 · 输入 ${fmtTokens(usage.prompt_tokens)} · 输出 ${fmtTokens(usage.completion_tokens)}`}
+      </span>
+      {timing && (
+        <span className="ui-num" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+          {`平均 ${fmtTokens(avgMs ?? 0)} ms · 最小 ${fmtTokens(timing.min_ms)} · 最大 ${fmtTokens(timing.max_ms)}`}
+        </span>
+      )}
+      <Typography.Text strong className="ui-num" style={{ marginLeft: 'auto' }}>
+        {`${fmtTokens(total)} tokens`}
+      </Typography.Text>
+    </div>
+  )
+}
+
+function ClosedStageUsageSection({
+  stageUsage,
+  stageTiming,
+}: {
+  stageUsage?: Record<string, StageUsage>
+  stageTiming?: Record<string, StageTiming>
+}) {
+  const stages = Object.entries(stageUsage ?? {})
+  const totalCalls = stages.reduce((sum, [, u]) => sum + u.calls, 0)
+  const totalTokens = stages.reduce(
+    (sum, [, u]) => sum + u.prompt_tokens + u.completion_tokens,
+    0,
+  )
+  const totalMs = Object.values(stageTiming ?? {}).reduce((sum, t) => sum + t.total_ms, 0)
+  return (
+    <section className="ui-report-section" aria-label="闭环各阶段 token 消耗">
+      <Typography.Title level={5} className="ui-section-heading">
+        各阶段 Token 消耗
+      </Typography.Title>
+      {stages.length === 0 ? (
+        <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+          暂无（旧任务数据未统计阶段用量）
+        </Typography.Text>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {stages.map(([stage, usage]) => (
+            <StageUsageRow
+              key={stage}
+              label={STAGE_LABELS[stage] ?? stage}
+              usage={usage}
+              timing={stageTiming?.[stage]}
+            />
+          ))}
+          <div className="ui-kpi-row" style={{ marginTop: 4 }}>
+            <Statistic title="总调用次数" value={totalCalls} />
+            <Statistic title="总 Token 消耗" value={totalTokens} />
+            {totalMs > 0 && <Statistic title="LLM 调用总耗时" value={formatDuration(totalMs)} />}
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
 function ClosedAssetAuditBlock({ audit }: { audit: ClosedMovieAudit }) {
   const [outcomeFilter, setOutcomeFilter] = useState<string>('all')
   const counts = audit.funnel
@@ -441,6 +531,11 @@ function ClosedAssetAuditBlock({ audit }: { audit: ClosedMovieAudit }) {
           </Typography.Text>
         </div>
       </section>
+
+      <ClosedStageUsageSection
+        stageUsage={audit.trace.stage_usage}
+        stageTiming={audit.trace.stage_timing}
+      />
 
       <section className="ui-report-section" aria-label="闭环候选踪迹">
         <div className="ui-toolbar">

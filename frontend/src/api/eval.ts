@@ -100,7 +100,8 @@ export interface ClosedRankingFusion {
  * RRF k=60；rerank_model 为 rerank 策略的网关模型名（缺省服务端回落）；
  * 权重为逗号串 "a,b,c"（服务端 parse_weight_triple 按和归一）；
  * 未填即不携带，服务端回落。fusion（加权融合 2026-12-26）缺省不携带
- * =RRF。 */
+ * =RRF。inner_concurrency 为片内并发旋钮（producer 锚点池 + confidence
+ * 标签池共用一值）。 */
 export interface ClosedRankingConfig {
   strategies?: ClosedRankingStrategy[]
   retention?: 'global' | 'per_dir'
@@ -111,6 +112,7 @@ export interface ClosedRankingConfig {
   selection_threshold?: number
   sf_weights?: string
   gate_threshold?: number
+  inner_concurrency?: number
 }
 
 /** 置信度段 per-run 覆盖（与后端 ClosedConfidenceConfigRequest 键名一致）：
@@ -393,11 +395,12 @@ export function getDatasetRoot(): Promise<DatasetRootInfo> {
   return apiFetch<DatasetRootInfo>('/api/v1/eval/closed/dataset-root')
 }
 
-/** 起跑配置缺省值（GET /config-defaults，closed-run-config 2026-12）：17 键
+/** 起跑配置缺省值（GET /config-defaults，closed-run-config 2026-12）：18 键
  * flat，键名与起跑请求三分组字段一致（enabled 映射 confidence 的开关；
  * closed-scorer 评分臂键 2026-12-16 Phase 5 退役——v5 恒走，defaults 不
  * 再含 scorer 臂值键，余 relevance_batch/scorer_evi_weights 两键；顶层
- * strategy 为打标策略缺省，整库直选对照臂 2026-12-20）；
+ * strategy 为打标策略缺省，整库直选对照臂 2026-12-20；inner_concurrency
+ * 为片内并发旋钮缺省值——producer 锚点池与 confidence 标签池共用）；
  * 值为服务端 `resolve_eval_config(settings, None)` 的评测缺省形态——
  * enabled=false（D1：不回落 settings 开关）、sf_weights/gate_threshold/
  * max_tags 取常量（D2）；三组权重为归一最短十进制逗号串（"0.2,0.5,0.3"
@@ -426,6 +429,9 @@ export interface ClosedConfigDefaults {
   fusion_j: number
   relevance_batch: number
   scorer_evi_weights: string
+  /** 片内并发缺省（settings.closed_inner_concurrency，评测缺省 4）：
+   * 「片内并发」表单项默认值角标数据源。 */
+  inner_concurrency: number
 }
 
 /** 起跑配置缺省值端点（新建表单角标数据源）；拉取失败由调用方降级占位
@@ -716,13 +722,31 @@ export interface TraceBatchEvent {
 /** 单片管线追踪包层（与后端 MovieTraceOut 一致）：counts=漏斗十键（与摘要
  * 行 funnel 同数）；candidates 服务端序=召回序；batches 批次序；fabricated
  * 按判定出现次序累积不去重；max_tags 与 counts.max_tags 同值冗余透出（服务
- * 层组装形状如此）。老 run/失败片 → 整体 null「暂无」（None≠0）。 */
+ * 层组装形状如此）。stage_usage 为四阶段 token 用量（旧 run 无此键 → 空
+ * 对象，按缺阶段=零处理）。老 run/失败片 → 整体 null「暂无」（None≠0）。 */
+export interface StageUsage {
+  calls: number
+  prompt_tokens: number
+  completion_tokens: number
+}
+
+/** 单阶段 LLM 调用耗时（与后端 StageTimingOut 一致）：total/min/max
+ * 毫秒。延迟为客户端端到端口径（含排队与重试退避）。 */
+export interface StageTiming {
+  calls: number
+  total_ms: number
+  min_ms: number
+  max_ms: number
+}
+
 export interface MovieTrace {
   counts: FunnelCounts
   candidates: TraceCandidate[]
   batches: TraceBatchEvent[]
   fabricated: string[]
   max_tags: number
+  stage_usage: Record<string, StageUsage>
+  stage_timing: Record<string, StageTiming>
 }
 
 /** 全实例明细行（与后端 InstanceTagOut 一致，Phase 3 拍板 6：明细层

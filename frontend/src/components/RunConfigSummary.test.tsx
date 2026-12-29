@@ -62,6 +62,7 @@ const CONFIG: RunConfigGroups = {
     sf_weights: '0.1,0.6,0.3',
     gate_threshold: 0.75,
     evi_weights: '0.3,0.3,0.4',
+    inner_concurrency: 4,
   },
   confidence: {
     enabled: true,
@@ -97,6 +98,7 @@ const V2_CONFIG: RunConfigGroups = {
     selection_threshold: 0.5,
     sf_weights: '0.2,0.5,0.3',
     gate_threshold: 0.75,
+    inner_concurrency: 4,
   },
   confidence: {
     enabled: false,
@@ -172,6 +174,8 @@ describe('RunConfigSummary run 配置摘要', () => {
     expect(within(rowOf('Sf 权重')).getByText('0.1,0.6,0.3')).toBeInTheDocument()
     expect(within(rowOf('门控阈值')).getByText('0.75')).toBeInTheDocument()
     expect(within(rowOf('证据权重')).getByText('0.3,0.3,0.4')).toBeInTheDocument()
+    // 片内并发（闭环片内并发 2026-12）：中文 label + 数值原样
+    expect(within(rowOf('片内并发')).getByText('4')).toBeInTheDocument()
 
     expect(within(rowOf('置信度计算')).getByText('启用')).toBeInTheDocument()
     expect(within(rowOf('置信度权重')).getByText('0.45,0.3,0.25')).toBeInTheDocument()
@@ -491,10 +495,11 @@ describe('RunConfigSummary v2 策略化', () => {
     // settings 留痕，与实际策略自相矛盾——摘要须忽略）
     expect(screen.queryByText('召回模式')).not.toBeInTheDocument()
     expect(screen.queryByText('生成腿开关')).not.toBeInTheDocument()
-    // 排序配置组：策略 join + 保留策略中文 + RRF k
+    // 排序配置组：策略 join + 保留策略中文 + RRF k + 片内并发
     expect(within(rowOf('排序策略')).getByText('相关性估计、LLM排序')).toBeInTheDocument()
     expect(within(rowOf('保留策略')).getByText('全局保留')).toBeInTheDocument()
     expect(within(rowOf('RRF k')).getByText('60')).toBeInTheDocument()
+    expect(within(rowOf('片内并发')).getByText('4')).toBeInTheDocument()
   })
 
   it('v1 旧 run（无 version 键）：既有四组布局不变（回归红线）', async () => {
