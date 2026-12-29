@@ -1,0 +1,16 @@
+frontend/src/pages/review/ContentReviewWorkspace.test.tsx
+  h_f5d871ef8629d3 401,411-467
+frontend/src/pages/review/ContentReviewWorkspace.tsx
+  h_f5d871ef8629d3 191-219,221-223,225-228,231-240,242,477-479,520,547
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5+huawei.3",
+  "base_commit_sha": "d94f19af43ff448158fc4cf16a6dd993ac07fe23",
+  "prompts": {},
+  "humans": {
+    "h_f5d871ef8629d3": {
+      "author": "g00619218 <guning1@huawei.com>"
+    }
+  }
+}
