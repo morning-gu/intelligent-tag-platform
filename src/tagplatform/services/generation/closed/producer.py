@@ -694,7 +694,8 @@ def _produce_v2(spec, llm, trace: ProduceTrace | None, cfg: ClosedRunConfig,
         len(content_rows), len(content_selected), cfg.retention, max_tags,
         len(mount_selected), _MAX_TAGS_PER_MOUNT)
     return _rows_to_produced(selected, by_id, verdict_by_key, sevi_by_key,
-                             leg_scores_by_key, leg_reasons_by_key)
+                             leg_scores_by_key, leg_reasons_by_key,
+                             scenes_by_id)
 
 
 def _visual_leg_on(cfg: ClosedRunConfig, spec: GenerationSpec) -> bool:
@@ -920,7 +921,8 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
         threshold, len(mount_selected), _MAX_TAGS_PER_MOUNT, dropped_gate)
     # 7. ProducedTag 映射（闭环策略化 T6 纯搬出至 _rows_to_produced）
     return _rows_to_produced(selected, by_id, verdict_by_key, sevi_by_key,
-                             leg_scores_by_key, leg_reasons_by_key)
+                             leg_scores_by_key, leg_reasons_by_key,
+                             scenes_by_id)
 
 
 def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
@@ -1113,19 +1115,44 @@ def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
             leg_reasons_by_key, dropped_gate)
 
 
+def _aggregate_evidence(
+    row: SelectionRow,
+    verdict: dict,
+    leg_reasons: dict[str, str] | None,
+    scenes_by_id: dict[str, object],
+) -> list[Evidence]:
+    """Merge scene references from relevance and evidence dimensions.
+
+    SelectionRow keeps evidence extracted from the relevance reason (or the
+    scene-mount fallback). Evidence-leg reasons can reference additional
+    scenes, so aggregate them before ProducedTag reaches review-detail
+    persistence. Existing evidence wins for a repeated scene to preserve the
+    original order and description.
+    """
+    evidence_by_scene = {evidence.scene_id: evidence for evidence in row.evidence}
+    reasons = [verdict.get("reason", ""), *(leg_reasons or {}).values()]
+    for reason in reasons:
+        for evidence in extract_evidence(reason, scenes_by_id):
+            evidence_by_scene.setdefault(evidence.scene_id, evidence)
+    return list(evidence_by_scene.values())
+
+
 def _rows_to_produced(selected: list[SelectionRow], by_id: dict,
                       verdict_by_key: dict, sevi_by_key: dict,
                       leg_scores_by_key: dict,
-                      leg_reasons_by_key: dict) -> list[ProducedTag]:
-    """ProducedTag 映射（v1 `_produce_v5` 第 7 段逐字节搬出——闭环策略化
-    T6：v1/v2 编排共用，语义零变化）。Sf→relevance_score、Sevi→
-    confidence、腿原分→evidence_scores、relevance reason→
-    applicability_reason（贯通 Cver）。"""
+                      leg_reasons_by_key: dict,
+                      scenes_by_id: dict[str, object]) -> list[ProducedTag]:
+    """ProducedTag 映射（v1 `_produce_v5` 第 7 段搬出——闭环策略化
+    T6：v1/v2 编排共用）。Sf→relevance_score、Sevi→confidence、
+    腿原分→evidence_scores、relevance reason→applicability_reason
+    （贯通 Cver）；evidence 汇总相关性 reason 与证据腿 reason 的场景。"""
     produced: list[ProducedTag] = []
     for row in selected:
         candidate = by_id[row.tag_id]
         key = (row.tag_id, row.target_type, row.target_id)
         verdict = verdict_by_key[key]
+        evidence = _aggregate_evidence(
+            row, verdict, leg_reasons_by_key.get(key), scenes_by_id)
         produced.append(ProducedTag(
             origin="catalog",
             tag_id=row.tag_id,
@@ -1134,7 +1161,7 @@ def _rows_to_produced(selected: list[SelectionRow], by_id: dict,
             candidate_description=None,
             relevance_score=row.sf,
             confidence=sevi_by_key[key],
-            evidence=row.evidence,
+            evidence=evidence,
             dir_id=row.dir_id,
             target_type=row.mount.target_type,
             target_id=row.mount.target_id,
