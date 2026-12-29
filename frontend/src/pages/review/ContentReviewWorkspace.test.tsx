@@ -398,7 +398,7 @@ describe('ContentReviewWorkspace', () => {
 
     await screen.findByText('scene_001')
     fireEvent.click(screen.getByRole('button', { name: /场景视图/ }))
-    fireEvent.click(screen.getByText('scene_002'))
+    await screen.findAllByText('scene_002')
     await screen.findAllByText('多场景证据')
 
     const evidenceSection = screen.getByText('标签证据').closest('.crw-evidence-section')
@@ -406,6 +406,63 @@ describe('ContentReviewWorkspace', () => {
     expect(within(evidenceSection as HTMLElement).getByText('2 条')).toBeInTheDocument()
     expect(within(evidenceSection as HTMLElement).getAllByText('scene_001')).toHaveLength(1)
     expect(within(evidenceSection as HTMLElement).getAllByText('scene_002')).toHaveLength(1)
+  })
+
+  it('scene and character navigation only show targets with tags', async () => {
+    const navigationContent = {
+      ...CONTENT_WIRE,
+      content: {
+        ...CONTENT_WIRE.content,
+        scenes: [
+          {
+            ...CONTENT_WIRE.content.scenes[0],
+            scene_id: 'scene_001',
+            time_range: { start_ms: 0, end_ms: 50 },
+            description: '无标签场景',
+          },
+          {
+            ...CONTENT_WIRE.content.scenes[0],
+            scene_id: 'scene_002',
+            time_range: { start_ms: 50, end_ms: 100 },
+            description: '有标签场景',
+          },
+        ],
+        characters: [
+          {
+            character_id: 'character_0001',
+            name: '胡建林',
+            aliases: [],
+            description: '无标签角色',
+          },
+          {
+            character_id: 'character_0002',
+            name: '马杰',
+            aliases: [],
+            description: '有标签角色',
+          },
+        ],
+      },
+    }
+    const taggedCharacterItem: ReviewItem = {
+      ...ITEMS[0],
+      id: 5,
+      tag_name: '马杰标签',
+      description: '马杰标签描述',
+      target_type: 'character',
+      target_id: 'character_0002',
+    }
+    mockWorkspaceApis([ITEMS[1], taggedCharacterItem], navigationContent)
+    renderWorkspace()
+
+    fireEvent.click(await screen.findByRole('button', { name: /场景视图/ }))
+    expect(await screen.findAllByText('会议室交锋')).not.toHaveLength(0)
+    expect(screen.queryByText('scene_001')).not.toBeInTheDocument()
+    expect(screen.getAllByText('scene_002')).not.toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: /角色视图/ }))
+    expect(await screen.findAllByText('马杰标签')).not.toHaveLength(0)
+    expect(screen.queryByText('胡建林')).not.toBeInTheDocument()
+    expect(screen.getByText('马杰')).toBeInTheDocument()
   })
 
   it('scene view filters tags by target scene', async () => {

@@ -188,19 +188,58 @@ export default function ContentReviewWorkspace() {
   const scenes = useMemo(() => content?.content.scenes ?? [], [content])
   const characters = useMemo(() => content?.content.characters ?? [], [content])
 
-  useEffect(() => {
-    if (scenes.length === 0) return
-    if (!scenes.some((scene) => scene.scene_id === selectedSceneId)) {
-      setSelectedSceneId(scenes[0].scene_id)
-    }
-  }, [scenes, selectedSceneId])
+  const taggedSceneIds = useMemo(
+    () =>
+      new Set(
+        items
+          .filter((item) => item.target_type === 'scene' && typeof item.target_id === 'string')
+          .map((item) => item.target_id),
+      ),
+    [items],
+  )
+  const taggedCharacterIds = useMemo(
+    () =>
+      new Set(
+        items
+          .filter(
+            (item) => item.target_type === 'character' && typeof item.target_id === 'string',
+          )
+          .map((item) => item.target_id),
+      ),
+    [items],
+  )
+  const sceneNavigationScenes = useMemo(
+    () => scenes.filter((scene) => taggedSceneIds.has(scene.scene_id)),
+    [scenes, taggedSceneIds],
+  )
+  const characterNavigationCharacters = useMemo(
+    () => characters.filter((character) => taggedCharacterIds.has(character.character_id)),
+    [characters, taggedCharacterIds],
+  )
 
   useEffect(() => {
-    if (characters.length === 0) return
-    if (!characters.some((character) => character.character_id === selectedCharacterId)) {
-      setSelectedCharacterId(characters[0].character_id)
+    if (sceneNavigationScenes.length === 0) {
+      if (selectedSceneId !== '') setSelectedSceneId('')
+      return
     }
-  }, [characters, selectedCharacterId])
+    if (!sceneNavigationScenes.some((scene) => scene.scene_id === selectedSceneId)) {
+      setSelectedSceneId(sceneNavigationScenes[0].scene_id)
+    }
+  }, [sceneNavigationScenes, selectedSceneId])
+
+  useEffect(() => {
+    if (characterNavigationCharacters.length === 0) {
+      if (selectedCharacterId !== '') setSelectedCharacterId('')
+      return
+    }
+    if (
+      !characterNavigationCharacters.some(
+        (character) => character.character_id === selectedCharacterId,
+      )
+    ) {
+      setSelectedCharacterId(characterNavigationCharacters[0].character_id)
+    }
+  }, [characterNavigationCharacters, selectedCharacterId])
 
   const filteredTags = useMemo(() => {
     return items.filter((item) => {
@@ -435,7 +474,9 @@ export default function ContentReviewWorkspace() {
             </h3>
             {targetType !== 'content' && (
               <span className="ui-count-pill">
-                {targetType === 'scene' ? scenes.length : characters.length}
+                {targetType === 'scene'
+                  ? sceneNavigationScenes.length
+                  : characterNavigationCharacters.length}
               </span>
             )}
           </header>
@@ -476,7 +517,7 @@ export default function ContentReviewWorkspace() {
             )}
 
             {targetType === 'scene' &&
-              scenes.map((scene) => {
+              sceneNavigationScenes.map((scene) => {
                 const active = scene.scene_id === selectedSceneId
                 return (
                   <button
@@ -503,7 +544,7 @@ export default function ContentReviewWorkspace() {
               })}
 
             {targetType === 'character' &&
-              characters.map((character) => {
+              characterNavigationCharacters.map((character) => {
                 const active = character.character_id === selectedCharacterId
                 return (
                   <button
