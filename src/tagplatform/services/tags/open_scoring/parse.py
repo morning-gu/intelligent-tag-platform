@@ -50,7 +50,6 @@ class QualityResult:
     value_scores: dict[str, int]
     value_reasons: dict[str, str]
     value: float | None
-    confidence: float
     quality_pass: bool | None
     quality_reason: str
 
@@ -71,7 +70,6 @@ class QualityResult:
             value_reasons=self.value_reasons,
             value=self.value,
             evidence_scene_ids=(),
-            confidence=self.confidence,
             score_pass=self.quality_pass,
             score_reason=self.quality_reason,
         )
@@ -79,7 +77,6 @@ class QualityResult:
 
 class TextRating(BaseModel):
     id: Annotated[StrictInt, Field(ge=1)]
-    confidence: float = Field(strict=True, ge=0, le=1)
 
     @field_validator("id", mode="before")
     @classmethod
@@ -96,10 +93,10 @@ class SemanticRating(TextRating):
             sem = Axis(score=None, reason="缺少释义")
         floor = OPEN_SCORE_FLOORS["semantics"]
         if sem.score is None:
-            return QualityResult(None, sem.reason, {}, {}, None, self.confidence, None, "无法判断：语义准确性")
+            return QualityResult(None, sem.reason, {}, {}, None, None, "无法判断：语义准确性")
         passed = sem.score >= floor
         reason = "语义准确性达标" if passed else f"语义准确性 {sem.score} < {floor}"
-        return QualityResult(sem.score, sem.reason, {}, {}, None, self.confidence, passed, reason)
+        return QualityResult(sem.score, sem.reason, {}, {}, None, passed, reason)
 
 
 class ValueRating(TextRating):
@@ -124,7 +121,6 @@ class ValueRating(TextRating):
             value_scores=scores,
             value_reasons={k: directions[k].reason for k in scores},
             value=value,
-            confidence=min(self.confidence, semantic.confidence),
             quality_pass=q_pass,
             quality_reason=q_reason,
         )
@@ -132,7 +128,6 @@ class ValueRating(TextRating):
 
 class _BaseRelevanceRating(BaseModel):
     relevance: Axis
-    confidence: float = Field(strict=True, ge=0, le=1)
 
     def evaluate(self, item: ScoringItem, known_ids, quality: QualityResult) -> JudgeVerdict:
         evidence = select_open_scene_evidence(known_ids, self.relevance.reason)
@@ -152,7 +147,6 @@ class _BaseRelevanceRating(BaseModel):
             relevance_reason=self.relevance.reason,
             semantics_reason=quality.semantics_reason,
             value_reasons=quality.value_reasons,
-            confidence=min(quality.confidence, self.confidence),
             evidence_scene_ids=evidence,
             score_pass=passed,
             score_reason=why,
@@ -178,7 +172,6 @@ class _BaseRating(BaseModel):
     presentation: Direction
     search: Direction
     recommendation: Direction
-    confidence: float = Field(strict=True, ge=0, le=1)
 
     def evaluate(self, item, known_ids, weights):
         sem = self.semantics
@@ -207,7 +200,6 @@ class _BaseRating(BaseModel):
             relevance_reason=self.relevance.reason,
             semantics_reason=sem.reason,
             value_reasons={k: directions[k].reason for k in scores},
-            confidence=self.confidence,
             evidence_scene_ids=evidence,
             score_pass=passed,
             score_reason=why,

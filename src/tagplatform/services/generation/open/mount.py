@@ -114,7 +114,7 @@ def mount(spec, common, private, verdicts, matches, audit, *, content_cap=None, 
             candidate_type=None,
             candidate_description=None if hit else desc or None,
             relevance_score=match.similarity if match and audit.library["size"] else None,
-            confidence=v.confidence,
+            confidence=None,
             **open_review_projection(
                 relevance=v.relevance,
                 relevance_reason=v.relevance_reason,

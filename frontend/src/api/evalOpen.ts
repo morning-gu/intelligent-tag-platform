@@ -325,7 +325,7 @@ export interface JudgeVerdictRow extends JudgeReference {
   level: 'content' | 'scene' | 'character'
   score_pass: boolean | null
   score_reason: string
-  confidence: number
+  confidence?: number // 兼容历史评分记录
 }
 
 export interface OpenAuditTiming {

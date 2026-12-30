@@ -9,7 +9,7 @@ closed 生成统一走模式 D 的 v5 五段式 prompt，v4 形态 prompt 不再
   叙事」候选，单场档走 film=False 产出「情感张力/人物冲突/情绪对峙」
   候选（含 desc/dir/scenes/reason，场景行从 `- 场景：` 行解析）；
   开放评分走 `_open_scoring_output`（解析 `## 待评估标签` 节逐标签
-  产出 relevance/semantics/value_scores/confidence 复合契约）；
+  产出 relevance/semantics/value_scores 复合契约）；
 - 模式 C（联网搜索）：prompt 首行即 `## 联网搜索标签生成` 标志节；v2 起
   逐目录二分——分类目录（含 `## 分类规则` 节）按候选行 tag_id + 片名哈希
   确定性选中，新词目录（含 `## 新词生成规则` 节）按片名哈希确定性产出
@@ -328,7 +328,6 @@ def _open_quality_scoring_output(text):
                 presentation=dict(score=4, reason="具有区分度"),
                 search=dict(score=4, reason="具有区分度"),
                 recommendation=dict(score=4, reason="具有区分度"),
-                confidence=0.9,
             )
         )
     return {"reviews": rows}
@@ -340,8 +339,7 @@ def _open_scoring_output(text):
     for block in re.split(r"^- 标签：", text.split("## 待评估标签")[-1], flags=re.M)[1:]:
         name = block.splitlines()[0]
         evidence = ids[:1] if "取证层级：scene" in block else ids[:2]
-        rows.append(dict(tag=name, relevance=dict(score=5,reason="场景支持 "+"、".join(evidence)),
-                         confidence=0.9))
+        rows.append(dict(tag=name, relevance=dict(score=5,reason="场景支持 "+"、".join(evidence))))
     return {"reviews":rows}
 
 
@@ -355,7 +353,6 @@ def _open_character_scoring_output(text):
             dict(
                 id=num,
                 relevance=dict(score=5, reason="场景支持 " + "、".join(evidence)),
-                confidence=0.9,
             )
         )
     return {"reviews": rows}
@@ -368,8 +365,7 @@ def _open_scene_scoring_output(text):
         num = int(block.splitlines()[0].strip())
         match = re.search(r"^\s*- 对应场景：(\S+)$", block, re.M)
         evidence = [match[1]] if match and match[1] in ids else []
-        rows.append(dict(id=num, relevance=dict(score=5,reason="场景支持 "+"、".join(evidence)),
-                         confidence=0.9))
+        rows.append(dict(id=num, relevance=dict(score=5,reason="场景支持 "+"、".join(evidence))))
     return {"reviews":rows}
 
 

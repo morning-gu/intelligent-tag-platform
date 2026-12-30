@@ -168,7 +168,7 @@ def test_mount_quota_orders_by_value_semantics_relevance_then_similarity(content
         common.append(candidate(key, key, "stage2"))
         verdicts[key] = SimpleNamespace(
             value=value, semantics=semantics, relevance=relevance,
-            evidence_scene_ids=("second",), confidence=0.9, relevance_reason="取证",
+            evidence_scene_ids=("second",), relevance_reason="取证",
             semantics_reason="语义依据",
             value_scores={},
             value_reasons={},
@@ -210,7 +210,6 @@ def test_replacement_and_limits(content_fixture):
             score_pass=True,
             score_reason="通过",
             evidence_scene_ids=("second", spec.content.content.scenes[0].scene_id),
-            confidence=0.9,
         )
         for i, r in enumerate(rows)
     }
@@ -245,7 +244,6 @@ def test_open_mount_passes_review_projection_to_produced_tag(content_fixture):
         value_reasons={"presentation": "呈现", "search": "搜索"},
         score_pass=True,
         score_reason="达标",
-        confidence=0.9,
         evidence_scene_ids=("scene_001",),
     )
     audit = PipelineAudit("a", "t", "m", "j", library=dict(size=0, truncated=[]))
@@ -705,7 +703,6 @@ def test_mount_quotas_per_target_and_multi_scene_same_tag(content_fixture):
             score_pass=True,
             score_reason="通过",
             evidence_scene_ids=c.scenes,
-            confidence=0.9,
         )
         for i, c in enumerate(common)
     }
@@ -965,7 +962,7 @@ def test_mount_catalog_hits_quota_toggle(content_fixture):
             c.candidate_id, c.tag, 5, "ok", 5, "ok",
             {"presentation": 5, "search": 5, "recommendation": 5},
             {"presentation": "ok", "search": "ok", "recommendation": "ok"},
-            5.0 - idx * 0.1, (sid,), 0.9, True, "pass",
+            5.0 - idx * 0.1, (sid,), True, "pass",
         )
         for idx, c in enumerate(cands)
     }

@@ -332,7 +332,6 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
                         presentation=dict(score=4, reason="有效"),
                         search=dict(score=4, reason="有效"),
                         recommendation=dict(score=4, reason="有效"),
-                        confidence=0.9,
                     )
                     for bid in nums
                 ]
@@ -345,7 +344,6 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
                     dict(
                         id=int(bid),
                         relevance=dict(score=5, reason=sid),
-                        confidence=0.9,
                     )
                     for bid, _, sid in entries
                 ]
@@ -356,7 +354,6 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
                     dict(
                         tag=t,
                         relevance=dict(score=5, reason="s1 s2"),
-                        confidence=0.9,
                     )
                     for t in tags
                 ]

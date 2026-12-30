@@ -22,7 +22,6 @@ def quality_review(bid=1, semantics=4, values=(4, 3, 2)):
         presentation=dict(score=values[0], reason="理由"),
         search=dict(score=values[1], reason="理由"),
         recommendation=dict(score=values[2], reason="理由"),
-        confidence=0.9,
     )
 
 
@@ -49,7 +48,6 @@ def review(
         presentation=dict(score=values[0], reason="理由"),
         search=dict(score=values[1], reason="理由"),
         recommendation=dict(score=values[2], reason="理由"),
-        confidence=0.9,
     )
 
 
@@ -844,14 +842,16 @@ def test_three_step_judge_isolates_film_and_eliminates_low_quality_early(content
     class ThreeStepClient:
         def complete(self, messages, run_id, json_mode=True):
             system, body = messages[0]["content"], messages[-1]["content"]
+            assert "confidence" not in system
             if system.startswith("## 开放标签纯文本质量评分"):
                 assert "绝密片名" not in body and "绝密剧情" not in body and "场景：" not in body
                 if "仅评语义准确性" in system:
                     assert "presentation" not in system and "语义差" in body
                     rows = [
-                        dict(id=i, semantics=dict(score=score, reason="语义依据"), confidence=0.7)
+                        dict(id=i, semantics=dict(score=score, reason="语义依据"))
                         for i, score in enumerate((4, 2, 4), 1)
                     ]
+                    rows[0]["semantics"]["confidence"] = 0.7  # 忽略旧模型额外返回的嵌套字段
                 else:
                     assert "仅评标签价值" in system and "semantics" not in system
                     assert "语义差" not in body and "语义依据" not in body
@@ -863,7 +863,7 @@ def test_three_step_judge_isolates_film_and_eliminates_low_quality_early(content
             rel_seen.extend(tags)
             assert "绝密剧情1" in body
             return LLMResponse(
-                json.dumps({"reviews": [dict(tag=t, relevance=dict(score=5, reason="s1与s2"), confidence=0.8) for t in tags]}),
+                json.dumps({"reviews": [dict(tag=t, relevance=dict(score=5, reason="s1与s2")) for t in tags]}),
                 {},
                 {},
                 True,
@@ -879,7 +879,7 @@ def test_three_step_judge_isolates_film_and_eliminates_low_quality_early(content
         audit,
     )
     assert [b["step"] for b in audit["trace"]["batches"]] == ["semantics", "value", "relevance"]
-    assert verdicts["ok"].confidence == 0.7
+    assert "confidence" not in vars(verdicts["ok"])
     assert verdicts["bad_sem"].value is None and not verdicts["bad_sem"].value_scores
     assert rel_seen == ["好标签"]
     assert audit["trace"]["quality_eliminated"] == ["bad_sem", "bad_val"]
@@ -906,7 +906,7 @@ def test_meme_quality_independent_of_evidence_scope(content_fixture, production)
                 row = quality_review(values=(2, 5, 1))
                 del row["recommendation"]
             else:
-                row = dict(relevance=dict(score=5, reason="S01支撑"), confidence=0.9)
+                row = dict(relevance=dict(score=5, reason="S01支撑"))
                 row.update({"tag": "梗名"} if production else {"id": 1})
             return LLMResponse(json.dumps({"reviews": [row]}), {}, {}, True)
 
@@ -956,9 +956,9 @@ def test_quality_step_routes_prompt_and_weights_by_scope(content_fixture):
                     True,
                 )
             if system == OPEN_SCENE_SCORING_PROMPT:
-                rows = [dict(id=1, relevance=dict(score=5, reason="S01支撑"), confidence=0.9)]
+                rows = [dict(id=1, relevance=dict(score=5, reason="S01支撑"))]
             elif system == OPEN_CHARACTER_SCORING_PROMPT:
-                rows = [dict(id=1, relevance=dict(score=5, reason="S02与S03支撑"), confidence=0.9)]
+                rows = [dict(id=1, relevance=dict(score=5, reason="S02与S03支撑"))]
             else:
                 rows = []
             return LLMResponse(json.dumps({"reviews": rows}), {}, {}, True)
@@ -984,7 +984,7 @@ def test_review_skips_value_and_relevance_after_semantic_failure(content_fixture
     class Client:
         def complete(self, messages, run_id):
             assert ":review:sem:" in run_id
-            row = dict(id=1, semantics=dict(score=2, reason="释义不符"), confidence=0.9)
+            row = dict(id=1, semantics=dict(score=2, reason="释义不符"))
             return LLMResponse(json.dumps({"reviews": [row]}), {}, {}, True)
 
     trace = {}

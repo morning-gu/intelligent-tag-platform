@@ -479,9 +479,9 @@ tag 和 dir 分别逐字取自候选词和本批目录路径。desc 为 9–32 �
 
 ## 输出
 只输出含 reviews 数组的 JSON 对象。本批每个候选编号原样返回一次，id 为整数。
-四个维度都先写 reason（一到两句决定档位的具体依据），再写 score（1–5 整数，仅 semantics 可为 null）。confidence 为 0–1 的评分把握。
+四个维度都先写 reason（一到两句决定档位的具体依据），再写 score（1–5 整数，仅 semantics 可为 null）。
 以下是场景词的格式示例，实际按本批层级独立评分：
-{"reviews":[{"id":1,"semantics":{"reason":"释义保留了通过广播公开示爱的含义，符合表白桥段目录。","score":5},"presentation":{"reason":"广播这一公开渠道让表白场面具体可辨。","score":4},"search":{"reason":"能从表白片段中筛出通过广播发声的场面。","score":4},"recommendation":{"reason":"公开表白可匹配对浪漫桥段的宽泛兴趣。","score":3},"confidence":0.9}]}
+{"reviews":[{"id":1,"semantics":{"reason":"释义保留了通过广播公开示爱的含义，符合表白桥段目录。","score":5},"presentation":{"reason":"广播这一公开渠道让表白场面具体可辨。","score":4},"search":{"reason":"能从表白片段中筛出通过广播发声的场面。","score":4},"recommendation":{"reason":"公开表白可匹配对浪漫桥段的宽泛兴趣。","score":3}}]}
 ```
 
 **user**
@@ -550,9 +550,9 @@ tag 和 dir 分别逐字取自候选词和本批目录路径。desc 为 9–32 �
 
 ## 输出
 只输出含 reviews 数组的 JSON 对象。本批每个候选编号原样返回一次，id 为整数。
-四个维度都先写 reason（一到两句决定档位的具体依据），再写 score（1–5 整数，仅 semantics 可为 null）。confidence 为 0–1 的评分把握。
+四个维度都先写 reason（一到两句决定档位的具体依据），再写 score（1–5 整数，仅 semantics 可为 null）。
 以下是场景词的格式示例，实际按本批层级独立评分：
-{"reviews":[{"id":1,"semantics":{"reason":"释义保留了通过广播公开示爱的含义，符合表白桥段目录。","score":5},"presentation":{"reason":"广播这一公开渠道让表白场面具体可辨。","score":4},"search":{"reason":"能从表白片段中筛出通过广播发声的场面。","score":4},"recommendation":{"reason":"公开表白可匹配对浪漫桥段的宽泛兴趣。","score":3},"confidence":0.9}]}
+{"reviews":[{"id":1,"semantics":{"reason":"释义保留了通过广播公开示爱的含义，符合表白桥段目录。","score":5},"presentation":{"reason":"广播这一公开渠道让表白场面具体可辨。","score":4},"search":{"reason":"能从表白片段中筛出通过广播发声的场面。","score":4},"recommendation":{"reason":"公开表白可匹配对浪漫桥段的宽泛兴趣。","score":3}}]}
 ```
 
 **user**
@@ -611,9 +611,9 @@ tag 和 dir 分别逐字取自候选词和本批目录路径。desc 为 9–32 �
 
 ## 输出
 只输出含 reviews 数组的 JSON 对象。本批每个候选编号原样返回一次，id 为整数。
-四个维度都先写 reason（一到两句决定档位的具体依据），再写 score（1–5 整数，仅 semantics 可为 null）。confidence 为 0–1 的评分把握。
+四个维度都先写 reason（一到两句决定档位的具体依据），再写 score（1–5 整数，仅 semantics 可为 null）。
 以下是场景词的格式示例，实际按本批层级独立评分：
-{"reviews":[{"id":1,"semantics":{"reason":"释义保留了通过广播公开示爱的含义，符合表白桥段目录。","score":5},"presentation":{"reason":"广播这一公开渠道让表白场面具体可辨。","score":4},"search":{"reason":"能从表白片段中筛出通过广播发声的场面。","score":4},"recommendation":{"reason":"公开表白可匹配对浪漫桥段的宽泛兴趣。","score":3},"confidence":0.9}]}
+{"reviews":[{"id":1,"semantics":{"reason":"释义保留了通过广播公开示爱的含义，符合表白桥段目录。","score":5},"presentation":{"reason":"广播这一公开渠道让表白场面具体可辨。","score":4},"search":{"reason":"能从表白片段中筛出通过广播发声的场面。","score":4},"recommendation":{"reason":"公开表白可匹配对浪漫桥段的宽泛兴趣。","score":3}}]}
 ```
 
 **user**
@@ -663,8 +663,8 @@ tag 和 dir 分别逐字取自候选词和本批目录路径。desc 为 9–32 �
 - 4：可有效定位特定作品、片段或玩梗讨论，只有少量歧义。
 - 5：独特原句或固定变体，足以精准锁定出处或标志性片段。
 
-只输出 JSON，每个本批整数 id 返回一次。每项先写简短具体的 reason 再写 1–5 整数 score，仅 semantics 可为 null。confidence 为 0–1 的把握。
-{"reviews":[{"id":1,"semantics":{"reason":"释义解释了台词双关和调侃用法。","score":4},"presentation":{"reason":"独特问答能唤起原场面。","score":5},"search":{"reason":"关键句可定位片段。","score":4},"confidence":0.9}]}
+只输出 JSON，每个本批整数 id 返回一次。每项先写简短具体的 reason 再写 1–5 整数 score，仅 semantics 可为 null。
+{"reviews":[{"id":1,"semantics":{"reason":"释义解释了台词双关和调侃用法。","score":4},"presentation":{"reason":"独特问答能唤起原场面。","score":5},"search":{"reason":"关键句可定位片段。","score":4}}]}
 ```
 
 **user**
@@ -702,9 +702,9 @@ tag 和 dir 分别逐字取自候选词和本批目录路径。desc 为 9–32 �
 - null：材料缺失，无法区分上述档位。已有材料足以确定不符或局部符合时按相应数值判断。
 
 ## 输出
-每条返回 relevance 对象，先写 reason，再写 score（1–5 整数或 null）。reason 用一到两句说明决定档位的事实与必要限定，引用时原样写出完整场景 ID。无法定位时说明缺口，不能编造 ID。confidence 为 0–1 的评分把握。
+每条返回 relevance 对象，先写 reason，再写 score（1–5 整数或 null）。reason 用一到两句说明决定档位的事实与必要限定，引用时原样写出完整场景 ID。无法定位时说明缺口，不能编造 ID。
 只输出含 reviews 数组的 JSON 对象，每个本批候选恰好返回一次。
-{"reviews":[{"tag":"绝境自救","relevance":{"reason":"scene_002 主角撬门逃出电梯，scene_018 又在洪水中扎筏脱险，两次主动自救贯穿生存主线。","score":5},"confidence":0.9}]}
+{"reviews":[{"tag":"绝境自救","relevance":{"reason":"scene_002 主角撬门逃出电梯，scene_018 又在洪水中扎筏脱险，两次主动自救贯穿生存主线。","score":5}}]}
 ```
 
 **user**
@@ -765,9 +765,9 @@ tag 和 dir 分别逐字取自候选词和本批目录路径。desc 为 9–32 �
 
 ## 输出
 reason 中写明本条对应的完整场景 ID。
-每条返回 relevance 对象，先写 reason，再写 score（1–5 整数或 null）。reason 用一到两句说明决定档位的事实与必要限定，引用时原样写出完整场景 ID。无法定位时说明缺口，不能编造 ID。confidence 为 0–1 的评分把握。
+每条返回 relevance 对象，先写 reason，再写 score（1–5 整数或 null）。reason 用一到两句说明决定档位的事实与必要限定，引用时原样写出完整场景 ID。无法定位时说明缺口，不能编造 ID。
 只输出含 reviews 数组的 JSON 对象，每个本批候选恰好返回一次。
-{"reviews":[{"id":1,"relevance":{"reason":"scene_001 只提到明天打算通过广播表白，尚未实施。","score":2},"confidence":0.95}]}
+{"reviews":[{"id":1,"relevance":{"reason":"scene_001 只提到明天打算通过广播表白，尚未实施。","score":2}}]}
 ```
 
 **user**
@@ -813,9 +813,9 @@ reason 中写明本条对应的完整场景 ID。
 - null：该人物的可用记录不足以区分档位。如画面中无法辨认行为人且没有其他记录。已能确认局部表现时给相应数值。
 
 ## 输出
-每条返回 relevance 对象，先写 reason，再写 score（1–5 整数或 null）。reason 用一到两句说明决定档位的事实与必要限定，引用时原样写出完整场景 ID。无法定位时说明缺口，不能编造 ID。confidence 为 0–1 的评分把握。
+每条返回 relevance 对象，先写 reason，再写 score（1–5 整数或 null）。reason 用一到两句说明决定档位的事实与必要限定，引用时原样写出完整场景 ID。无法定位时说明缺口，不能编造 ID。
 只输出含 reviews 数组的 JSON 对象，每个本批候选恰好返回一次。
-{"reviews":[{"id":1,"relevance":{"reason":"scene_001 林舟为兑现约定放弃返程，scene_003 又自费租船履行送药承诺。","score":5},"confidence":0.95}]}
+{"reviews":[{"id":1,"relevance":{"reason":"scene_001 林舟为兑现约定放弃返程，scene_003 又自费租船履行送药承诺。","score":5}}]}
 ```
 
 **user**
@@ -1110,31 +1110,31 @@ reason 中写明本条对应的完整场景 ID。
 **质量评分恢复追加文本**
 
 ```text
-只重评本次列出的候选。输出含 reviews 数组的 JSON 对象，每个本批整数 id 原样返回一次。semantics、presentation、search、recommendation 均为含非空 reason 和 score 的对象。score 为 1–5 整数，仅 semantics.score 可为 null。每条另含 0–1 数值 confidence。
+只重评本次列出的候选。输出含 reviews 数组的 JSON 对象，每个本批整数 id 原样返回一次。semantics、presentation、search、recommendation 均为含非空 reason 和 score 的对象。score 为 1–5 整数，仅 semantics.score 可为 null。
 ```
 
 **影片衍生梗质量评分恢复追加文本**
 
 ```text
-只重评本批编号，每条返回 id、semantics、presentation、search、confidence，格式同上。
+只重评本批编号，每条返回 id、semantics、presentation、search，格式同上。
 ```
 
 **全片目标相关性恢复追加文本**
 
 ```text
-只处理本次列出的标签，逐条原样返回 tag。输出含 reviews 数组的 JSON 对象，每项含 relevance（reason 写事实与完整场景 ID 或材料缺口，score 为 1–5 整数或 null）及 0–1 数值 confidence。
+只处理本次列出的标签，逐条原样返回 tag。输出含 reviews 数组的 JSON 对象，每项含 relevance（reason 写事实与完整场景 ID 或材料缺口，score 为 1–5 整数或 null）。
 ```
 
 **场景目标相关性恢复追加文本**
 
 ```text
-按本次整数 id 逐项返回 reviews 数组，外层为 JSON 对象。每项含 id、relevance（reason 写对应场景完整 ID 及事实或缺口，score 为 1–5 整数或 null）和 0–1 数值 confidence。
+按本次整数 id 逐项返回 reviews 数组，外层为 JSON 对象。每项含 id、relevance（reason 写对应场景完整 ID 及事实或缺口，score 为 1–5 整数或 null）。
 ```
 
 **角色目标相关性恢复追加文本**
 
 ```text
-只按本次整数 id 逐项返回 reviews 数组，外层为 JSON 对象。每项含 id、relevance（reason 写目标人物的表现与完整场景 ID 或材料缺口，score 为 1–5 整数或 null）和 0–1 数值 confidence。
+只按本次整数 id 逐项返回 reviews 数组，外层为 JSON 对象。每项含 id、relevance（reason 写目标人物的表现与完整场景 ID 或材料缺口，score 为 1–5 整数或 null）。
 ```
 
 库词复核重试时只重发未收到有效布尔判决的词对，在 user 内容末尾追加以下一行。

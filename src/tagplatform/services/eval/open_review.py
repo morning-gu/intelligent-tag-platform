@@ -80,7 +80,6 @@ def _output(v, weights, scope="content"):
             weights=dict(zip(VALUE_DIRECTIONS, resolved, strict=True)),
         ),
         "evidence_scene_ids": list(v.evidence_scene_ids),
-        "confidence": v.confidence,
     }
 
 
