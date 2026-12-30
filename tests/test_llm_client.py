@@ -562,14 +562,15 @@ def test_openai_call_timeout_flows_through_transport(monkeypatch):
 def test_drain_stream_watchdog_unblocks_stuck_recv():
     """假死形态（ec86 事故）：迭代线程卡死在底层 recv，chunk 永不到达，
     逐 chunk 检查无机会执行——watchdog 到点 shutdown 底层 socket，卡死
-    的 recv 必须被解除（生产侧包装成传输异常走重试梯）。"""
+    的 recv 必须被解除，并识别为总超时。"""
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)
     stuck = socket.socket()
+    stuck.settimeout(30)  # 模拟 SDK 有读取超时的 socket
     stuck.connect(listener.getsockname())
     peer, _ = listener.accept()
-    peer.close()  # 对端不发数据：recv 永久阻塞（模拟端点假死）
+    # 保持对端打开且不发数据，避免 recv 提前收到 EOF。
     try:
         network = SimpleNamespace(_sock=stuck)
         connection = SimpleNamespace(_network_stream=network)
@@ -595,6 +596,7 @@ def test_drain_stream_watchdog_unblocks_stuck_recv():
 
             def close(self):
                 self.closed += 1
+                stuck.close()
 
         stream = StuckStream()
         outcome = {}
@@ -609,10 +611,38 @@ def test_drain_stream_watchdog_unblocks_stuck_recv():
         worker.start()
         worker.join(timeout=10)  # watchdog 0.3s 掐断 + 富余
         assert not worker.is_alive(), "watchdog 未能解除卡死的 recv（悬挂）"
-        # recv 被解除：要么抛 OSError（Windows 常见 ConnectionReset），要么
-        # 收到 EOF 正常收尾——两者在生产侧都会变成传输异常
-        assert "exc" in outcome or "raw" in outcome
+        assert isinstance(outcome.get("exc"), LLMCallTimeout)
         assert stream.closed >= 1  # 掐断路径也统一 close 收口
     finally:
+        peer.close()
         stuck.close()
         listener.close()
+
+
+def test_watchdog_connection_error_classification():
+    from tagplatform.capabilities.llm.outcomes import classify, from_exception
+
+    class APIConnectionError(Exception):
+        pass
+
+    class Stream:
+        def __init__(self):
+            self.closed = threading.Event()
+
+        def __iter__(self):
+            self.closed.wait(2)
+            raise APIConnectionError("Connection error.")
+
+        def close(self):
+            self.closed.set()
+
+    with pytest.raises(LLMCallTimeout) as err:
+        _drain_stream(Stream(), 0.05, "m")
+    assert isinstance(err.value.__cause__, APIConnectionError)
+    assert classify(from_exception(err.value)) == "total_timeout"
+
+    stream = Stream()
+    stream.close()
+    with pytest.raises(APIConnectionError) as err:
+        _drain_stream(stream, 30, "m")
+    assert classify(from_exception(err.value)) == "transport"
