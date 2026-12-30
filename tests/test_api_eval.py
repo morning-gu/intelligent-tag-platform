@@ -3312,8 +3312,8 @@ def test_start_run_with_config_groups(client):
     assert config["recall"]["frame_budget"] == 0
     # 请求未带策略清单 → 质量档留痕（拍板 9）
     assert config["recall"]["strategies"] == [
-        {"type": "vector_global", "top_k": 50},
-        {"type": "llm_global", "top_k": 50}]
+        {"type": "vector_global", "top_k": 50, "prompt": "default"},
+        {"type": "llm_global", "top_k": 50, "prompt": "default"}]
     assert config["ranking"]["strategies"] == [
         {"type": "relevance_est", "input_domain": "gated",
          "criterion": "relevance", "top_k": 20},
@@ -3328,7 +3328,7 @@ def test_start_run_with_config_groups(client):
     # scorer 组缺省形态（Phase 5 恒 v5 常量留痕 / 10 / 0.5,0.5,0.0）
     assert config["scorer"] == {
         "scorer": "v5", "relevance_batch": 10,
-        "evi_weights": "0.5,0.5,0.0"}
+        "relevance_prompt": "default", "evi_weights": "0.5,0.5,0.0"}
 
 
 def test_start_run_target_scopes_meta(client):
@@ -3896,8 +3896,8 @@ def test_start_v2_request_strategies(client):
     _await_file(client, run_id, "meta.json")
     config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
     assert config["recall"]["strategies"] == [
-        {"type": "vector_global", "top_k": 30},
-        {"type": "llm_global", "top_k": 50}]
+        {"type": "vector_global", "top_k": 30, "prompt": "default"},
+        {"type": "llm_global", "top_k": 50, "prompt": "default"}]
     assert config["ranking"]["strategies"] == [
         {"type": "relevance_est", "input_domain": "gated",
          "criterion": "relevance", "top_k": 20},

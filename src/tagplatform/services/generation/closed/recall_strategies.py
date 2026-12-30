@@ -119,6 +119,7 @@ def run_recall_strategies(
             llm_tags = eligible_tags(ctx.library, ctx.dir_ids)
             ranked.append(llm_recall_candidates(
                 ctx.library, ctx.spec, ctx.llm, llm_tags, k=spec.top_k,
+                prompt_variant=spec.prompt,
                 trace=ctx.trace) if llm_tags else [])
         elif spec.type == RECALL_LLM_PER_DIR:
             ranked.append(llm_recall_per_dir(

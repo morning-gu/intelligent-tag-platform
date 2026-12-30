@@ -135,6 +135,24 @@ RETENTION_GLOBAL: str = "global"
 RETENTION_PER_DIR: str = "per_dir"
 RETENTIONS: tuple[str, ...] = (RETENTION_GLOBAL, RETENTION_PER_DIR)
 
+# ---- prompt 变体参数（弱模型提升实验 2026-12-29）----
+# 召回腿 prompt：仅 llm_global 腿消费（其余策略条目可携带不消费——
+# llm_rank 三参数同款纪律）。emotion_synonym = 情感氛围近义消歧：选择
+# 标准段换 DIRECT_STAND_EMO_SYNONYM（情绪多维并存，情感氛围目录豁免
+# 「含义重复只保留一个」——2df6 badcase：情感 rel8 的 58 个 miss 全部
+# 为纯池漏，单情绪选择所致）。
+RECALL_PROMPT_DEFAULT: str = "default"
+RECALL_PROMPT_EMO_SYNONYM: str = "emotion_synonym"
+RECALL_PROMPTS: tuple[str, ...] = (RECALL_PROMPT_DEFAULT,
+                                   RECALL_PROMPT_EMO_SYNONYM)
+# relevance 腿 prompt（scorer 组）：genre = 题材类型目录附加判定细则
+# 拼入评分标准（题材不互斥、明确成立即 4——2df6 gate 误杀题材 rel8
+# 47 个、app=3 占 33 个，reason 同型「明确存在但非主导题材被拦」）。
+SCORER_REL_PROMPT_DEFAULT: str = "default"
+SCORER_REL_PROMPT_GENRE: str = "genre"
+SCORER_REL_PROMPTS: tuple[str, ...] = (SCORER_REL_PROMPT_DEFAULT,
+                                       SCORER_REL_PROMPT_GENRE)
+
 # 质量档（拍板 9：评测缺省与生产链回落均为质量档）——由 resolve_eval_config
 # 与 from_settings 两个入口注入；裸数据类缺省恒 legacy（recall_strategies
 # =None）——直构 config 的存量调用方零漂移（T1 裁决）。
@@ -144,10 +162,13 @@ RRF_K_DEFAULT: int = 60
 @dataclass(frozen=True)
 class RecallStrategySpec:
     """召回策略条目：type 词表见 RECALL_STRATEGIES；top_k 供
-    vector_global/llm_global/llm_per_dir（K）使用，full/generate 忽略。"""
+    vector_global/llm_global/llm_per_dir（K）使用，full/generate 忽略。
+    prompt 供 llm_global 腿选择提示词变体（词表见 RECALL_PROMPTS，
+    缺省 default=REF 口径；其余策略条目可携带不消费）。"""
 
     type: str
     top_k: int = 50
+    prompt: str = RECALL_PROMPT_DEFAULT
 
 
 @dataclass(frozen=True)
@@ -236,6 +257,9 @@ class ClosedRunConfig:
     confidence_fusion_j: float = 0.5
     relevance_batch: int = _RELEVANCE_BATCH
     scorer_evi_weights: tuple[float, float, float] = _SCORER_EVI_WEIGHTS
+    # relevance 腿 prompt 变体（弱模型提升实验 2026-12-29）：词表见
+    # SCORER_REL_PROMPTS，缺省 default=REF 口径；无 settings 字段
+    relevance_prompt: str = SCORER_REL_PROMPT_DEFAULT
     # 粒度选择（scope-unification 2026-12）：评测请求字段，None=全三级
     # （content/scene/character）；生产链无此配置（from_settings 不读）
     target_scopes: tuple[str, ...] | None = None
@@ -354,8 +378,14 @@ def _parse_recall_specs(raw) -> tuple[RecallStrategySpec, ...] | None:
             top_k = int(top_k)
             if top_k < 1:
                 raise ValueError(f"召回策略 top_k 需 ≥1，当前: {top_k!r}")
+        prompt = entry.get("prompt")
+        if prompt is not None and prompt not in RECALL_PROMPTS:
+            raise ValueError(
+                f"召回策略 prompt 需为 {'/'.join(RECALL_PROMPTS)}，"
+                f"当前: {prompt!r}")
         out.append(RecallStrategySpec(
-            kind, 50 if top_k is None else top_k))
+            kind, 50 if top_k is None else top_k,
+            RECALL_PROMPT_DEFAULT if prompt is None else prompt))
     return tuple(out)
 
 
@@ -584,6 +614,11 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
     sf_raw = ranking_g.get("sf_weights")
     confidence_raw = confidence_g.get("weights")
     scorer_evi_raw = scorer_g.get("scorer_evi_weights")
+    rel_prompt = scorer_g.get("relevance_prompt")
+    if rel_prompt is not None and rel_prompt not in SCORER_REL_PROMPTS:
+        raise ValueError(
+            f"relevance_prompt 需为 {'/'.join(SCORER_REL_PROMPTS)}，"
+            f"当前: {rel_prompt!r}")
 
     def pick(source: dict, key: str, fallback):
         """组内覆盖取值：None = 未覆盖 → fallback（0/false 显式生效）。"""
@@ -626,8 +661,11 @@ def resolve_eval_config(settings, partial: dict | None) -> ClosedRunConfig:
         confidence_fusion_j=pick(confidence_g, "fusion_j",
                                  settings.closed_confidence_fusion_j),
         # scorer 组两字段（closed-scorer phase1/2）：无 settings 回落，
-        # 缺省即常量；relevance_batch 直传、scorer_evi_weights 串归一
+        # 缺省即常量；relevance_batch 直传、scorer_evi_weights 串归一；
+        # relevance_prompt 变体（弱模型提升实验 2026-12-29）同口径
         relevance_batch=pick(scorer_g, "relevance_batch", _RELEVANCE_BATCH),
+        relevance_prompt=(rel_prompt if rel_prompt is not None
+                          else SCORER_REL_PROMPT_DEFAULT),
         scorer_evi_weights=(
             parse_weight_triple(scorer_evi_raw, "scorer_evi_weights")
             if scorer_evi_raw is not None else _SCORER_EVI_WEIGHTS),
@@ -697,7 +735,8 @@ def meta_config(config: ClosedRunConfig) -> dict:
                               if config.target_scopes else None),
             "strategy": config.strategy,
             "recall": {
-                "strategies": [{"type": spec.type, "top_k": spec.top_k}
+                "strategies": [{"type": spec.type, "top_k": spec.top_k,
+                                "prompt": spec.prompt}
                                for spec in config.recall_strategies],
                 "mode": config.recall_mode,
                 "multiplier": config.recall_multiplier,
@@ -720,6 +759,7 @@ def meta_config(config: ClosedRunConfig) -> dict:
             "scorer": {
                 "scorer": _SCORER_ARM,
                 "relevance_batch": config.relevance_batch,
+                "relevance_prompt": config.relevance_prompt,
                 "evi_weights": _weights_str(config.scorer_evi_weights),
             },
         }
@@ -805,6 +845,8 @@ def config_from_meta(recorded: dict) -> ClosedRunConfig:
         confidence_variance_tolerance=confidence["variance_tolerance"],
         confidence_fusion_j=confidence["fusion_j"],
         relevance_batch=scorer["relevance_batch"],
+        relevance_prompt=scorer.get("relevance_prompt",
+                                    SCORER_REL_PROMPT_DEFAULT),
         scorer_evi_weights=parse_weight_triple(
             scorer["evi_weights"], "scorer_evi_weights"),
         target_scopes=(tuple(roles) if (roles := recorded.get("target_scopes"))
@@ -851,6 +893,8 @@ def _config_from_meta_v2(recorded: dict) -> ClosedRunConfig:
         confidence_variance_tolerance=confidence["variance_tolerance"],
         confidence_fusion_j=confidence["fusion_j"],
         relevance_batch=scorer["relevance_batch"],
+        relevance_prompt=scorer.get("relevance_prompt",
+                                    SCORER_REL_PROMPT_DEFAULT),
         scorer_evi_weights=parse_weight_triple(
             scorer["evi_weights"], "scorer_evi_weights"),
         target_scopes=(tuple(roles) if (roles := recorded.get("target_scopes"))
@@ -860,7 +904,8 @@ def _config_from_meta_v2(recorded: dict) -> ClosedRunConfig:
         recall_strategies=tuple(
             RecallStrategySpec(
                 entry["type"],
-                entry["top_k"] if entry.get("top_k") is not None else 50)
+                entry["top_k"] if entry.get("top_k") is not None else 50,
+                entry.get("prompt", RECALL_PROMPT_DEFAULT))
             for entry in recall["strategies"]),
         ranking_strategies=ranking_specs,
         retention=ranking.get("retention", RETENTION_GLOBAL),

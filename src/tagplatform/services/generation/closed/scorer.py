@@ -54,6 +54,7 @@ from tagplatform.capabilities.prompts.templates import (
     SCORER_GOAL_RELEVANCE_SCENE,
     SCORER_RETRY_HINT,
     SCORER_STAND_EVIDENCE,
+    SCORER_STAND_GENRE_REFINE,
     SCORER_STAND_RELEVANCE,
     SCORER_TEMPLATE_TEXT,
 )
@@ -66,7 +67,8 @@ from tagplatform.services.generation.base import Evidence, GenerationSpec
 from tagplatform.services.generation.closed.parse import (
     LLMParseError, _SCENE_REF_RE, parse_unified_output)
 from tagplatform.services.content.frames import encode_image, keyframe_parts
-from tagplatform.services.generation.closed.run_config import ClosedRunConfig
+from tagplatform.services.generation.closed.run_config import (
+    SCORER_REL_PROMPT_GENRE, ClosedRunConfig)
 from tagplatform.services.generation.closed.tag_block import (
     render_multi_dir_candidate_block)
 from tagplatform.services.generation.trace import ProduceTrace
@@ -320,6 +322,12 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
     if not candidates:
         return []
     material = relevance_material(spec)
+    # stand 槽：基准评分标准；relevance_prompt="genre" 时拼接题材类型
+    # 目录附加判定细则（弱模型提升实验 2026-12-29——题材不互斥、明确
+    # 成立即 4，治「次要题材被 3 分拦截」型 gate 误杀）。
+    stand = SCORER_STAND_RELEVANCE
+    if cfg.relevance_prompt == SCORER_REL_PROMPT_GENRE:
+        stand = stand + "\n\n" + SCORER_STAND_GENRE_REFINE
     batches = _batch_splits(candidates, cfg.relevance_batch)
 
     def _batch_worker(batch_no: int, batch: list):
@@ -329,7 +337,7 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
         # note_batch/resolve 留主线程按切批序合并（快照批序与串行同款）。
         prompt = SCORER_TEMPLATE_TEXT.format(
             goal=SCORER_GOAL_RELEVANCE_CONTENT,
-            stand=SCORER_STAND_RELEVANCE,
+            stand=stand,
             tags=render_multi_dir_candidate_block(
                 _group_batch_dirs(spec, batch)),
             input=material,

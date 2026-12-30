@@ -196,3 +196,31 @@ def test_vector_global_top_k_override():
         generate_count=20, generate_min_cos=0.45, recall_top_k=50)
     assert tone == ""
     assert len(candidates) == 2  # top_k=2 而非 settings 的 50
+
+
+# ---- prompt 变体贯通（弱模型提升实验 2026-12-29）----
+
+def test_llm_global_prompt_variant_passthrough(monkeypatch):
+    """llm_global 腿把条目 prompt 传入 llm_recall_candidates（仅该腿消费）。"""
+    from tagplatform.services.generation.closed.run_config import (
+        RECALL_LLM_GLOBAL)
+
+    seen = {}
+
+    def _fake(library, spec, llm, tags, *, k, trace=None,
+              prompt_variant="default"):
+        seen["prompt_variant"] = prompt_variant
+        return []
+
+    monkeypatch.setattr(
+        "tagplatform.services.generation.closed.recall_strategies."
+        "llm_recall_candidates", _fake)
+    _seed_two_dir_library()
+    ctx = RecallContext(library=try_load_library(), embedder=None,
+                        spec=None, llm=None, dir_ids=None)
+    run_recall_strategies(
+        [RecallStrategySpec(RECALL_LLM_GLOBAL, 50,
+                            prompt="emotion_synonym")],
+        ctx, multiplier=5, per_dir_cap=50, batch=5, lambda_=6,
+        generate_count=20, generate_min_cos=0.45, recall_top_k=50)
+    assert seen["prompt_variant"] == "emotion_synonym"

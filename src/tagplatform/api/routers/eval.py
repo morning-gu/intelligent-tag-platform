@@ -92,6 +92,10 @@ class RecallStrategyIn(BaseModel, extra="forbid"):
     type: Literal["full", "vector_global", "vector_per_dir", "llm_global",
                   "llm_per_dir", "generate"]
     top_k: int | None = Field(default=None, ge=1, le=200)
+    # prompt 供 llm_global 腿选择提示词变体（弱模型提升实验 2026-12-29，
+    # 缺省 default=REF 口径；emotion_synonym=情感氛围近义消歧——其余
+    # 策略条目可携带不消费）
+    prompt: Literal["default", "emotion_synonym"] | None = None
 
 
 class RankStrategyIn(BaseModel, extra="forbid"):
@@ -187,6 +191,9 @@ class ClosedScorerConfigRequest(BaseModel, extra="forbid"):
 
     relevance_batch: int | None = Field(default=None, ge=1)
     scorer_evi_weights: str | None = None
+    # relevance 腿提示词变体（弱模型提升实验 2026-12-29）：genre=题材
+    # 类型目录附加判定细则（题材不互斥、明确成立即 4）
+    relevance_prompt: Literal["default", "genre"] | None = None
 
 
 class StartRunRequest(BaseModel):

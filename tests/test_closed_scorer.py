@@ -1141,3 +1141,21 @@ def test_score_evidence_legs_invalid_leg_and_empty_tags():
                               _cfg(), None)
     assert out == {"desc": [], "dialogue": []}
     assert stub.requests == []
+
+
+# ---- relevance 腿 prompt 变体（题材类型判据细化，弱模型提升实验 2026-12-29）----
+
+def test_score_relevance_genre_refine_prompt():
+    """relevance_prompt=genre：stand 槽 = 基准评分标准 + 题材类型附加细则
+    （题材不互斥、明确成立即 4）；缺省 → 基准原文、无细则。"""
+    from tagplatform.capabilities.prompts.templates import (
+        SCORER_STAND_GENRE_REFINE, SCORER_STAND_RELEVANCE)
+    stub = _FlakyLLM([_full_body()])
+    score_relevance(stub, _spec(), _candidates(2),
+                    ClosedRunConfig(relevance_prompt="genre"), None)
+    text = stub.requests[0][0]["content"]
+    assert f"# 评分标准\n{SCORER_STAND_RELEVANCE}" in text
+    assert SCORER_STAND_GENRE_REFINE in text
+    stub2 = _FlakyLLM([_full_body()])
+    score_relevance(stub2, _spec(), _candidates(2), _cfg(), None)
+    assert "题材标签不互斥" not in stub2.requests[0][0]["content"]

@@ -250,3 +250,33 @@ def test_mock_llm_recall_array_contract_ok():
     assert resp.ok
     parsed = json.loads(resp.content)
     assert isinstance(parsed, list)
+
+
+# ---- prompt 变体（情感氛围近义消歧，弱模型提升实验 2026-12-29）----
+
+def test_build_prompt_emotion_synonym_variant():
+    """prompt 变体贯通：emotion_synonym → 选择标准段换消歧口径（情感氛围
+    情绪多维并存例外 + 以标签描述判定）；default（缺省）→ REF 原文。"""
+    from tagplatform.capabilities.prompts.templates import (
+        DIRECT_STAND, DIRECT_STAND_EMO_SYNONYM)
+    from tagplatform.services.generation.closed.llm_recall import _build_prompt
+    library = _eval_library()
+    tags = _eligible(library)
+    default_prompt = _build_prompt(_spec(), tags, 50, 40)
+    assert DIRECT_STAND.format(k=50) in default_prompt
+    assert "情绪基调多维并存" not in default_prompt
+    variant = _build_prompt(_spec(), tags, 50, 40,
+                            prompt_variant="emotion_synonym")
+    assert DIRECT_STAND_EMO_SYNONYM.format(k=50) in variant
+    assert "情绪基调多维并存" in variant
+    assert "不要只保留一个" in variant
+
+
+def test_llm_recall_candidates_prompt_passthrough():
+    """llm_recall_candidates 把 prompt_variant 传进 prompt（stub 捕获）。"""
+    library = _eval_library()
+    stub = _FlakyLLM([json.dumps(["t1", "t7", "t2"])])
+    llm_recall_candidates(library=library, spec=_spec(), llm=stub,
+                          tags=_eligible(library), k=3,
+                          prompt_variant="emotion_synonym")
+    assert "情绪基调多维并存" in stub.requests[0][0]["content"]
