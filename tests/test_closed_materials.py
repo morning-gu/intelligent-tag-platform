@@ -163,6 +163,17 @@ def test_content_dialogue_material():
     )
 
 
+def test_content_relevance_no_scenes_omits_list_section():
+    # Review Focus 2：空节标题（含 `场景列表：`）不输出——零场景时材料
+    # 退化为纯头部，无空节标题、无悬挂空行
+    assert content_relevance_material(_spec(content=_content(scenes=[]))) == (
+        "影片标题：《示例电影》\n"
+        "剧情梗概：影片整体剧情摘要\n"
+        "人物列表：\n"
+        "- 角色A：主角"
+    )
+
+
 def test_header_cast_cap_and_omission():
     # 9 个角色 → 恰 8 条 bullet（assemble._MAX_CAST_LINES 口径）
     content = _content(characters=[
