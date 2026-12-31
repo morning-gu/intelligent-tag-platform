@@ -54,7 +54,6 @@ router = APIRouter(prefix="/api/v1")
 class OpenGenerationDefaults(BaseModel):
     scenes: int
     directories: int
-    characters: int = 1
     web_memes_enabled: bool = False
     modalities: list[str] | None = None
 
@@ -71,7 +70,6 @@ def get_open_batch_defaults(
     return OpenGenerationDefaults(
         scenes=settings.mtg_scene_batch_size,
         directories=settings.mtg_directory_batch_size,
-        characters=settings.mtg_character_batch_size,
         modalities=modalities,
     )
 

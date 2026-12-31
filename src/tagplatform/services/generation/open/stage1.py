@@ -47,7 +47,7 @@ async def generate_first(spec, client, dirs, batch, modalities, frames, audit, o
         for j, targets in enumerate(groups):
             number = i * len(groups) + j + 1
             columns[j].append(asyncio.create_task(
-                task.proposals(number, chunk, targets, "场景材料")
+                task.proposals(number, chunk, targets, audio=True)
             ))
 
     failed = False

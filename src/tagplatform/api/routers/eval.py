@@ -61,7 +61,7 @@ from tagplatform.orchestration.eval import (
     SceneSummaryOut,
     WebSearchRunSummaryOut,
 )
-from tagplatform.schemas.generation import OpenGenerationBatch
+from tagplatform.schemas.generation import OpenGenerationBatch, strip_removed_batch_keys
 from tagplatform.services.eval.open_service import DEFAULT_CONCURRENCY as OPEN_DEFAULT_CONCURRENCY
 from tagplatform.services.generation.base import GenerationPolicy
 from tagplatform.settings import Settings
@@ -274,6 +274,12 @@ class StartOpenRunRequest(BaseModel):
     film_references_dataset_root: str | None = None
     library_xlsx_path: str = Field(min_length=1)
     dataset_root: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed_batch_keys(cls, value):
+        # characters 合批旋钮已移除（二期拍板 3）：旧载荷整键剔除而非 422
+        return strip_removed_batch_keys(value)
 
     @model_validator(mode="after")
     def validate_web_memes_provider(self) -> "StartOpenRunRequest":

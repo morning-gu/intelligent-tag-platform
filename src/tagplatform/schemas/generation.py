@@ -14,13 +14,11 @@ from tagplatform.settings import (
 class OpenGenerationBatch:
     scenes: OpenBatchSize = 1
     directories: OpenBatchSize = 1
-    characters: OpenBatchSize = 1
 
     def __post_init__(self):
         for name, value in (
             ("scenes", self.scenes),
             ("directories", self.directories),
-            ("characters", self.characters),
         ):
             if type(value) is not int or not (OPEN_BATCH_SIZE_MIN <= value <= OPEN_BATCH_SIZE_MAX):
                 raise ValueError(
@@ -32,7 +30,6 @@ class OpenGenerationBatch:
         return cls(
             settings.mtg_scene_batch_size,
             settings.mtg_directory_batch_size,
-            settings.mtg_character_batch_size,
         )
 
     @classmethod
@@ -47,9 +44,29 @@ class OpenGenerationBatch:
         if isinstance(value, cls):
             return value
         if isinstance(value, dict):
+            # 未知键（如已移除的 characters 旋钮）静默忽略，向后兼容旧请求
             return cls(
                 scenes=value.get("scenes", defaults.scenes),
                 directories=value.get("directories", defaults.directories),
-                characters=value.get("characters", defaults.characters),
             )
         raise ValueError(f"不支持的生成合批配置：{value!r}")
+
+
+def strip_removed_batch_keys(value):
+    """请求载荷宽容（2027-01 二期）：characters 合批旋钮已移除，旧请求/
+    旧前端载荷仍可能携带该键——dict 载荷里整键剔除（值一律忽略），其余
+    校验（scenes/directories 1-16 范围）不变。非 dict 载荷原样返回。
+
+    只在 API 请求模型（pydantic 层）使用：pydantic 对 dataclass 字段默认
+    拒绝未知键，不剔键则旧载荷 422；服务内 dict 重放走 from_value，天然
+    忽略未知键，无需本函数。"""
+    if isinstance(value, dict):
+        batch = value.get("generation_batch")
+        if isinstance(batch, dict) and "characters" in batch:
+            value = {
+                **value,
+                "generation_batch": {
+                    k: v for k, v in batch.items() if k != "characters"
+                },
+            }
+    return value

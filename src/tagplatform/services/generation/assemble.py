@@ -42,6 +42,8 @@ from tagplatform.capabilities.prompts import get_prompt, render_prompt
 from tagplatform.services.tags.library import TagLibrary, try_load_library
 from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.generation import OpenGenerationBatch
+from tagplatform.services.content.materials import (
+    MAX_AUDIO_EVENTS, MAX_CAST_LINES, MAX_DIALOGUE_LINES)
 from tagplatform.services.generation.base import (
     GenerationPolicy,
     GenerationSpec,
@@ -56,10 +58,11 @@ __all__ = [
 ]
 
 
-# prompt 明细注入上限：长片场景多，防止 content 文本无界增长（token 成本）
-_MAX_CAST_LINES = 8
-_MAX_DIALOGUE_LINES = 3
-_MAX_AUDIO_EVENTS = 2
+# prompt 明细注入上限：长片场景多，防止 content 文本无界增长（token 成本）。
+# 人物/台词/音频三限额已上移 services/content/materials.py（公开名
+# MAX_CAST_LINES/MAX_DIALOGUE_LINES/MAX_AUDIO_EVENTS，值不变，本模块
+# import 复用——开放二期材料共享原语，spec §12.1 拍板 1）；此处仅保留
+# 本模块自用的人物情绪上限。
 _MAX_CHARACTER_EMOTIONS = 6
 
 # 消融实验（2027-01）的合法输入档位：None = 全量档（现行为，无
@@ -109,7 +112,7 @@ def _render_cast_line(content: ContentJSON) -> str | None:
         return None
     names = [
         f"{ch.name}（{ch.description}）" if ch.description else ch.name
-        for ch in cast[:_MAX_CAST_LINES]
+        for ch in cast[:MAX_CAST_LINES]
     ]
     return "人物：" + "、".join(names)
 
@@ -149,10 +152,10 @@ def _render_scene_details(scene, *,
         lines.append(f"  地点：{scene.location}")
     if scene.background_music:
         lines.append(f"  音乐：{scene.background_music}")
-    for event in scene.audio_events[:_MAX_AUDIO_EVENTS]:
+    for event in scene.audio_events[:MAX_AUDIO_EVENTS]:
         lines.append(f"  声音：{event.description}")
     if include_dialogue:
-        for dialogue in scene.dialogues[:_MAX_DIALOGUE_LINES]:
+        for dialogue in scene.dialogues[:MAX_DIALOGUE_LINES]:
             tone = ""
             if dialogue.emotion and dialogue.emotion.text_emotion:
                 tone = f"（{dialogue.emotion.text_emotion}）"
@@ -241,7 +244,11 @@ def load_assembly_context(mode: str, policy_json: str = "",
     raw_policy = (policy_json or "").strip()
     policy_fields = json.loads(raw_policy) if raw_policy else {}
     if policy_fields.get("generation_batch") is not None:
-        policy_fields["generation_batch"] = OpenGenerationBatch(**policy_fields["generation_batch"])
+        # characters 旋钮已移除（2027-01 二期）：旧 policy JSON 可能仍携带
+        # characters 键——过滤未知键构造，旧任务重放不再 TypeError
+        policy_fields["generation_batch"] = OpenGenerationBatch(
+            **{k: v for k, v in policy_fields["generation_batch"].items()
+               if k in ("scenes", "directories")})
     policy = GenerationPolicy(**policy_fields)
     # producer 分发与模板常量：builds_prompt=True 的生产器自拼 prompt
     # （open 多轮流水线 / closed 的评分腿在 scorer.py 内 system/user

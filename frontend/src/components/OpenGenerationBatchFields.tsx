@@ -9,7 +9,6 @@ import {
 export interface OpenGenerationBatchDraft {
   scenes?: number | null
   directories?: number | null
-  characters?: number | null
 }
 
 export function useOpenGenerationBatchDefaults(enabled = true) {
@@ -42,17 +41,12 @@ export function openGenerationBatchOverride(
   draft: OpenGenerationBatchDraft | undefined,
   defaults: OpenGenerationBatch | undefined,
 ): OpenGenerationBatch | undefined {
-  if (
-    !defaults ||
-    (draft?.scenes == null && draft?.directories == null && draft?.characters == null)
-  ) {
+  if (!defaults || (draft?.scenes == null && draft?.directories == null)) {
     return undefined
   }
-  const characters = draft?.characters ?? defaults.characters
   return {
     scenes: draft?.scenes ?? defaults.scenes,
     directories: draft?.directories ?? defaults.directories,
-    ...(characters != null ? { characters } : {}),
   }
 }
 
@@ -63,7 +57,6 @@ const BATCH_FIELDS: ReadonlyArray<{
   label: string
 }> = [
   { key: 'scenes', label: '每批场景数' },
-  { key: 'characters', label: '每批角色数' },
   { key: 'directories', label: '每批目录数' },
 ]
 
@@ -82,7 +75,7 @@ export default function OpenGenerationBatchFields({
     <div className="ui-subpanel" style={{ marginBottom: 16 }}>
       <Row gutter={[16, 12]} align="top">
         {BATCH_FIELDS.map(({ key, label }) => (
-          <Col xs={24} sm={8} key={key}>
+          <Col xs={24} sm={12} key={key}>
             <Form.Item
               name={['generation_batch', key]}
               label={label}

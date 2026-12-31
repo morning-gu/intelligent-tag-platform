@@ -47,7 +47,7 @@ async def generate_group(spec, client, dirs, batch, modalities, frames, first, a
     slots = defaultdict(dict)
 
     context = stage2_context(dirs, first, spec.film_references)
-    for cid, d, row in await task.proposals(j + 1, scenes, dirs, "全片场景材料", context):
+    for cid, d, row in await task.proposals(j + 1, scenes, dirs, audio=False, context=context):
         ids = extract_scene_ids(valid, row.reason)
         if len(ids) < 2:
             task.invalid(cid, row, "全片候选缺少两个不同场景")
