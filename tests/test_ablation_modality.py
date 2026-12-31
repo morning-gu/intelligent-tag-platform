@@ -93,9 +93,9 @@ def test_plot_tier_strips_dialogue(content_fixture):
 
 def test_closed_spec_prompt_text_empty(content_fixture):
     """closed 真生产器（Phase 5 起 builds_prompt=True）：全量档与无帧档的
-    spec.prompt_text 恒空串——v5 腿在 scorer.py 内经 SCORER_TEMPLATE_TEXT
-    五槽自拼 prompt，本生产器不再消费外部模板（档位裁剪在腿内材料层，
-    不再有两栏模板切换）。"""
+    spec.prompt_text 恒空串——评分腿在 scorer.py 内按 system/user 消息
+    结构自拼 prompt（五槽模板已随材料渲染方案 Task 6 退役删除），本生产
+    器不再消费外部模板（档位裁剪在腿内材料层）。"""
     from tagplatform.services.generation.closed.producer import (
         ClosedTagProducer,
     )

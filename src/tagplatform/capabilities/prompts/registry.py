@@ -12,9 +12,6 @@ from tagplatform.capabilities.prompts.templates import (
     RERANK_RETRY_TAIL, RERANK_STAND_AUDIENCE, RERANK_TASK_AUDIENCE,
     RERANK_TASK_RELEVANCE,
     SCORER_FORMAT_SCENE_NO_REF, SCORER_FORMAT_SCENE_REF,
-    SCORER_GOAL_EVIDENCE_CHARACTER, SCORER_GOAL_EVIDENCE_CONTENT,
-    SCORER_GOAL_EVIDENCE_SCENE, SCORER_GOAL_RELEVANCE_CHARACTER,
-    SCORER_GOAL_RELEVANCE_CONTENT, SCORER_GOAL_RELEVANCE_SCENE,
     SCORER_RETRY_HINT,
     SCORER_ROLE_CHARACTER_EVIDENCE_DESC,
     SCORER_ROLE_CHARACTER_EVIDENCE_DIALOGUE,
@@ -30,28 +27,25 @@ from tagplatform.capabilities.prompts.templates import (
     SCORER_STAND_EVIDENCE, SCORER_STAND_GENRE_REFINE,
     SCORER_STAND_RELEVANCE,
     SCORER_STAND_RELEVANCE_CHARACTER, SCORER_STAND_RELEVANCE_SCENE,
-    SCORER_TEMPLATE_TEXT,
 )
 
 
 def list_prompt_registry() -> list[dict]:
     """返回三组只读清单（JSON 形状：module/title/items[name/text]）。
 
-    组序 = closed → open → open_review。closed 组（Phase 5 Task 3 起）：
-    SCORER_* v5 模板族 + DIRECT_* 整库直选对照臂常量（2026-12-20）+ 核验
-    常量 + 组装说明——v4 双模板/双 retry hint 常量已随 legacy 臂退役删除
-    （无 mode 模板）。
+    组序 = closed → open → open_review。closed 组：SCORER_* system 常量
+    族（材料渲染方案 2026-12-31——各评分腿 system 三段的角色/评分标准/
+    输出要求常量与 SCORER_RETRY_HINT；v5 五槽模板 SCORER_TEMPLATE_TEXT
+    与 6 个 SCORER_GOAL_* 已随 Task 6 退役删除）+ DIRECT_* 整库直选对照
+    臂常量（2026-12-20，现 llm_recall/rank_strategies 消费）+ 核验常量 +
+    组装说明——v4 双模板/双 retry hint 常量已随 legacy 臂退役删除（无
+    mode 模板）。
     """
     return [
         {
             "module": "closed",
             "title": "闭环生成",
             "items": [
-                {"name": "SCORER_TEMPLATE_TEXT", "text": SCORER_TEMPLATE_TEXT},
-                {"name": "SCORER_GOAL_RELEVANCE_CONTENT",
-                 "text": SCORER_GOAL_RELEVANCE_CONTENT},
-                {"name": "SCORER_GOAL_EVIDENCE_CONTENT",
-                 "text": SCORER_GOAL_EVIDENCE_CONTENT},
                 {"name": "SCORER_STAND_RELEVANCE", "text": SCORER_STAND_RELEVANCE},
                 {"name": "SCORER_STAND_GENRE_REFINE",
                  "text": SCORER_STAND_GENRE_REFINE},
@@ -82,14 +76,6 @@ def list_prompt_registry() -> list[dict]:
                  "text": SCORER_STAND_RELEVANCE_SCENE},
                 {"name": "SCORER_STAND_RELEVANCE_CHARACTER",
                  "text": SCORER_STAND_RELEVANCE_CHARACTER},
-                {"name": "SCORER_GOAL_RELEVANCE_SCENE",
-                 "text": SCORER_GOAL_RELEVANCE_SCENE},
-                {"name": "SCORER_GOAL_RELEVANCE_CHARACTER",
-                 "text": SCORER_GOAL_RELEVANCE_CHARACTER},
-                {"name": "SCORER_GOAL_EVIDENCE_SCENE",
-                 "text": SCORER_GOAL_EVIDENCE_SCENE},
-                {"name": "SCORER_GOAL_EVIDENCE_CHARACTER",
-                 "text": SCORER_GOAL_EVIDENCE_CHARACTER},
                 {"name": "SCORER_FORMAT_SCENE_REF",
                  "text": SCORER_FORMAT_SCENE_REF},
                 {"name": "SCORER_FORMAT_SCENE_NO_REF",

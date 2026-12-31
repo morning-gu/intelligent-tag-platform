@@ -170,6 +170,16 @@ ContextVar 经 contextvars.copy_context().run 传播进 worker（scheduling
 （场景全部 → 角色全部），行序/dict 内容与串行版一致。影片间并发不受
 影响（generation_workers/eval_max_active_runs 原口径）。
 
+v20 增量（2026-12-31 材料渲染方案）：各评分腿 prompt 切 system/user
+消息结构（closed/scorer.py 组装，spec §9.2）——system 三段 =
+SCORER_ROLE_* 角色定位段 + SCORER_STAND_* 评分标准段 + SCORER_FORMAT_*
+输出要求段；user 两节 = 「# 输入数据」统一材料（closed/materials.py
+渲染层，固定影片材料在前）+「# 标签列表」候选块在后；visual 腿多模态
+user content 三段式 parts（材料 text、帧、候选 text）；重试后缀拼候选
+块之后、system 不变。五槽模板（SCORER_TEMPLATE_TEXT）与 6 个
+SCORER_GOAL_* 常量退役删除——goal 差异并入角色定位段；v7 三句药方句
+随输出要求常量保留。prompt_version 升 "8"。
+
 导入即注册：`register_producer(ClosedTagProducer())` 在模块顶层执行。
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -362,14 +372,17 @@ class ClosedTagProducer:
 
     mode = "closed"
     # 协议声明（Phase 5 Task 2 翻转，2026-12-16）：本生产器不自拼也不消费
-    # 外部模板——v5 腿在 scorer.py 内经 SCORER_TEMPLATE_TEXT 五槽自拼
-    # prompt，spec.prompt_text 恒空串（runner 装配层不再渲染 closed 模板）。
+    # 外部模板——各评分腿 prompt 在 scorer.py 内按 system/user 消息结构
+    # 自拼（材料渲染方案 2026-12-31），spec.prompt_text 恒空串（runner
+    # 装配层不再渲染 closed 模板）。
     builds_prompt = True
     # 任务口径留痕（generation_task.prompt_version，TEXT 列字符串）：
-    # v7（2026-12-16 Phase 5）：v5 多腿平契约成为唯一打分路径，模板文案
-    # 带 v7 三句药方（防重复 tag / scene_id 零填充 / 氛围类标签引场景
-    # ——SCORER_* 模板现文案）——git 即版本
-    prompt_version = "7"
+    # v8（2026-12-31 材料渲染方案）：各评分腿 prompt 切 system/user 消息
+    # 结构（system = SCORER_ROLE_* 角色段 + SCORER_STAND_* 评分标准 +
+    # SCORER_FORMAT_* 输出要求；user = 「# 输入数据」统一材料在前、「# 标签
+    # 列表」候选块在后——closed/materials.py 渲染层），五槽模板退役删除，
+    # v7 三句药方句随输出要求常量保留——git 即版本
+    prompt_version = "8"
 
     def produce(self, spec: GenerationSpec, llm, embedder,
                 trace: ProduceTrace | None = None) -> list[ProducedTag]:

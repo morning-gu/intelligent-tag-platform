@@ -2,14 +2,16 @@
 
 closed 生成模板（CLOSED_TEMPLATE_TEXT / CLOSED_TEMPLATE_NO_FRAME_TEXT
 与双 retry hint）已随 Phase 5 legacy 臂退役删除（2026-12-16）——closed
-生产器 builds_prompt=True，评分腿 prompt 在 services/generation/closed/
-scorer.py 内自拼。材料渲染方案（2026-12-31）Task 4 已加各腿 system
-常量族——SCORER_ROLE_* 角色定位段 11 条 + SCORER_STAND_RELEVANCE_SCENE/
-CHARACTER 视角化评分标准（spec §9.4 逐字），system/user 消息结构切换
-由 Task 5 接线；v5 五段式（SCORER_TEMPLATE_TEXT 五槽）退役在 Task 6
-完成删除，过渡期两套并存（本任务只加不删）。本模块现余 SCORER_* 模板
-族、DIRECT_* 直选对照臂模板族、CLOSED_VERIFICATION_PROMPT 与组装说明
-常量。改文案 = 改常量 + 全量回归 + commit，git 历史即版本史。
+生产器 builds_prompt=True。材料渲染方案（2026-12-31）落地后各评分腿
+prompt 是 system/user 两消息（closed/scorer.py 自拼）：system 三段 =
+SCORER_ROLE_* 角色定位段（11 条）+ SCORER_STAND_* 评分标准段 +
+SCORER_FORMAT_* 输出要求段；user 两节 = 「# 输入数据」材料（closed/
+materials.py 渲染层）在前、「# 标签列表」候选块在后。v5 五段式模板
+（SCORER_TEMPLATE_TEXT 五槽）与 6 个 SCORER_GOAL_* 常量已随 Task 6
+退役删除（2026-12-31）——goal 差异并入 SCORER_ROLE_* 角色定位段。
+本模块现余 SCORER_* system 常量族、DIRECT_* 直选对照臂模板族（现由
+llm_recall/rank_strategies 消费）、CLOSED_VERIFICATION_PROMPT 与组装
+说明常量。改文案 = 改常量 + 全量回归 + commit，git 历史即版本史。
 
 SCORER_* 模板文本不得出现字面花括号——format 渲染是 str.format 语义，
 字面花括号（JSON 示例等）请双写 {{ }} 转义（SCORER_FORMAT_SCENE_REF
@@ -17,64 +19,6 @@ SCORER_* 模板文本不得出现字面花括号——format 渲染是 str.forma
 分层红线：本模块不得 import fastapi / sqlalchemy（无 DB 依赖是本地化的
 全部意义）。
 """
-
-# scorer v5（closed 评分架构重构 Phase 1+2，spec docs/
-# 2026-12-14-closed-scorer-refactor-design.md §3/§4.3，拍板 2026-12-15）：
-# 相关性与证据充分性两类 scorer 共用五段式模板，SCORER_TEMPLATE_TEXT
-# 五槽（{goal}/{stand}/{tags}/{input}/{format}）注入差异化内容，文案逐字
-# 取自 spec；材料渲染方案 Task 5 起 scorer 消息结构已切 system/user——
-# MockLLM 判别锚改走 system 评分标准段节头「评分标准（1-5）：」+
-# user「# 标签列表」（mock.py 注释），五段式仅过渡期存量（退役删除在
-# Task 6，本任务只加不删）。Phase 1+2 只落内容级
-# 文案（SCORER_GOAL_EVIDENCE_CONTENT 的 {modality_name} 是合法占位符，
-# 由证据腿名注入——{content} 先例）；场景级 goal/format（spec §3.1/§3.5
-# 场景级版）Phase 3 再加（YAGNI）。SCORER_FORMAT_SCENE_REF 是「内容级+
-# 角色级」版（score>=3 须引用 scene_id），示例 JSON 花括号按模板红线双写
-# 转义。SCORER_RETRY_HINT 含全量打分句（拍板 1），经 scorer 原文拼接
-# （prompt + hint，不经 render_prompt 渲染），字面单花括号合法——原文
-# 拼接款式（退役的 v4 双 retry hint 同款先例）。
-SCORER_TEMPLATE_TEXT = "\n".join([
-    "# 目标",
-    "{goal}",
-    "# 评分标准",
-    "{stand}",
-    "# 标签列表",
-    "{tags}",
-    "# 输入数据",
-    "{input}",
-    "# 输出要求",
-    "{format}",
-])
-
-# 内容级相关性 goal（spec §3.1 相关性第一条）。
-SCORER_GOAL_RELEVANCE_CONTENT = (
-    "判断以下标签是否适用于该影视内容。这些标签用于描述整部作品的特征，"
-    "请从全片视角评估标签与内容的相关程度。"
-)
-
-# 场景级/角色级相关性 goal（Phase 3，spec §3.1 原文）。三级文案
-# 只在视角限定句不同，评分引擎其余四槽全部复用。
-SCORER_GOAL_RELEVANCE_SCENE = (
-    "判断以下标签是否适用于当前场景。这些标签用于描述特定场景中发生的"
-    "特征，请基于当前场景的内容评估标签与该场景的相关程度。"
-)
-
-SCORER_GOAL_RELEVANCE_CHARACTER = (
-    "判断以下标签是否适用于当前角色。这些标签用于描述特定角色的人设或"
-    "性格特征，请基于当前角色的出场和表现评估标签与该角色的相关程度。"
-)
-
-# 场景级/角色级证据 goal（spec §3.2 原文；{modality_name} 注入同内容级
-# ——词表 scorer._EVIDENCE_LEGS，角色级只出现「场景描述/场景台词」两腿）。
-SCORER_GOAL_EVIDENCE_SCENE = (
-    "从当前场景的{modality_name}中检索支持或反驳该标签的证据，评估证据的"
-    "充分程度。"
-)
-
-SCORER_GOAL_EVIDENCE_CHARACTER = (
-    "从该角色出场场景的{modality_name}中检索支持或反驳该标签的证据，"
-    "评估证据的充分程度。"
-)
 
 # 输出要求（spec §3.5）：内容级+角色级要求 score>=3 引用 scene_id
 # （角色级出场场景有多个，须定位到具体场景——SCORER_FORMAT_SCENE_REF
@@ -88,13 +32,6 @@ SCORER_FORMAT_SCENE_NO_REF = (
     "不适用给低分，不得跳过；候选清单为空时才输出 {{\"tags\": []}}。"
     "每个 tag_id 恰好出现一次——已输出的标签不得重复。"
     "score 为 1-5 整数。reason 非空。只输出 JSON。"
-)
-
-# 内容级证据 goal（spec §3.1 证据第一条）；{modality_name} = 场景描述/
-# 场景台词/场景视觉（Task 7 按腿 .format 注入）。
-SCORER_GOAL_EVIDENCE_CONTENT = (
-    "从全部场景的{modality_name}中检索支持或反驳该标签的证据，评估证据的"
-    "充分程度。"
 )
 
 # 内容相关性评分标准（bullets = spec §3.2 逐字；节头 2026-12-31 统一为
@@ -426,41 +363,52 @@ CLOSED_VERIFICATION_PROMPT = "\n".join([
 
 # —— 以下为组装说明常量（2026-12 置信度配套）：非模板、不经
 # render_prompt 渲染（无占位符替换），仅供 registry / 配置页展示组装
-# 配方，故允许出现字面单花括号（如 {input} 等槽名）——模板文本的花
-# 括号转义红线不适用于本组。文案与 services/generation 的实际拼装逐字
-# 对齐：改组装行为时同步本组说明（Phase 5 Task 3 起换 v5 口径）。
+# 配方，故允许出现字面单花括号——模板文本的花括号转义红线不适用于
+# 本组。文案与 services/generation 的实际拼装逐字对齐：改组装行为时
+# 同步本组说明（材料渲染方案 Task 6 起换 system/user 消息结构口径）。
 
-# closed 生成消息的组装配方（v5 口径）：指明各评分腿 prompt 的五槽
-# 注入（原始资产插入位置 = input 槽）、候选块与关键帧的注入方式。
-# closed 生产器 builds_prompt=True——不再消费外部模板（spec.prompt_text
-# 恒空串），腿 prompt 在 closed/scorer.py 内自拼。
+# closed 生成消息的组装配方（system/user 口径）：指明各评分腿 prompt
+# 的消息结构（system 三段 / user 两节）、材料（原始资产插入位置）、
+# 候选块、关键帧与重试后缀的注入方式。closed 生产器 builds_prompt=True
+# ——不消费外部模板（spec.prompt_text 恒空串），腿 prompt 在
+# closed/scorer.py 内自拼。
 CLOSED_ASSEMBLY_NOTE = "\n".join([
-    "组装说明（closed 生成 · 原始资产插入位置）：",
+    "组装说明（closed 生成 · system/user 消息结构与原始资产插入位置）：",
     "",
-    "1. v5 评分腿自拼 prompt（producer builds_prompt=True，spec.prompt_text",
-    "   恒空串）：每腿 prompt = SCORER_TEMPLATE_TEXT 五槽注入——goal/stand",
-    "   直取 SCORER_* 常量（relevance 腿 GOAL/STAND_RELEVANCE；证据腿",
-    "   GOAL_EVIDENCE_CONTENT.format(modality_name=腿名)/STAND_EVIDENCE）、",
-    "   format 槽 SCORER_FORMAT_SCENE_REF.format() 空参反转义（双写花括号",
-    "   还原）；解析失败重试 = prompt + SCORER_RETRY_HINT 原文拼接。",
-    "2. tags 槽（候选标签注入）：render_multi_dir_candidate_block 渲染的",
-    "   「## 候选标签」块——本批候选按 dir_id 聚合（目录/标签信息查",
-    "   spec.library），节内逐行给出目录名称/描述与每个标签的",
-    "   tag_id/名称/描述/别名。",
-    "3. input 槽（原始资产文本的插入位置）：relevance 腿填 relevance_material",
-    "   （assemble._render_content_text 渲染全文：《标题》、摘要、人物",
-    "   （最多 8 个），逐场景「- scene_id [start_ms-end_ms] 场景描述」并",
-    "   缩进附加明细行：氛围、人物情绪（最多 6 条）、地点、音乐、声音",
-    "   （最多 2 条）、台词（最多 3 条），台词随 input_modalities 档位",
-    "   滤除）；desc/dialogue 证据腿填 desc_material/dialogue_material",
-    "   （标题+摘要+人物行+逐场景行+氛围地点/台词缩进行）；visual 腿",
-    "   text part 用 desc_material（场景行给模型 scene_id 供 reason 引用）。",
-    "4. 关键帧（visual 腿，帧预算 closed_frame_budget，默认 10，v11 语义）：",
+    "1. 消息结构（spec §9.2）：closed 生产器 builds_prompt=True，",
+    "   spec.prompt_text 恒空串——各评分腿 prompt = [system, user] 两",
+    "   消息，在 closed/scorer.py 内自拼。system 三段（稳定任务信息，",
+    "   scorer._system_prompt 按 11 键组装，\"\\n\\n\" 连接）：角色定位段",
+    "   （SCORER_ROLE_* 11 条）+ 评分标准段（SCORER_STAND_RELEVANCE/",
+    "   STAND_EVIDENCE 及场景级/角色级视角化变体 SCORER_STAND_RELEVANCE_",
+    "   SCENE/CHARACTER；relevance 腿 relevance_prompt=\"genre\" 时追加",
+    "   SCORER_STAND_GENRE_REFINE）+ 输出要求段（内容级/角色级腿用",
+    "   SCORER_FORMAT_SCENE_REF、场景级腿用 SCORER_FORMAT_SCENE_NO_REF",
+    "   ——常量经 .format() 空参反转义双写花括号）。候选清单不进",
+    "   system。",
+    "2. user 两节（原始资产插入位置）：先「# 输入数据」+ 影片材料",
+    "   （materials.py 渲染层，固定文本在前），后「# 标签列表」+",
+    "   render_multi_dir_candidate_block 渲染的候选块——本批候选按",
+    "   dir_id 聚合（目录/标签信息查 spec.library），节内逐行给出目录",
+    "   名称/描述与每个标签的 tag_id/名称/描述/别名。材料按腿取：",
+    "   relevance 腿填 content_relevance_material（头+全场景块，台词随",
+    "   input_modalities 档位滤除）；desc/dialogue 证据腿填",
+    "   content_desc_material/content_dialogue_material；visual 腿",
+    "   text part 用 content_desc_material（场景块给模型 scene_id 供",
+    "   reason 引用）；场景级/角色级腿用 materials.py 的 scene_*/",
+    "   character_* 九函数（人物情绪仅角色级、背景音乐/音频事件仅",
+    "   场景级）。",
+    "3. 关键帧（visual 腿，帧预算 closed_frame_budget，默认 10，v11 语义）：",
     "   资产帧目录可用时，>0 取按时长降序的前 N 个有帧场景、每场景 1 张",
-    "   中帧，以多模态消息 parts（〔关键帧〕场景 ID 第 N/M 张 + base64",
-    "   图片）随请求发送（text part 在前、帧跟后）；0 = 纯文本请求；",
-    "   负值 = 每个场景取头/中/尾帧（旧 v8 行为，A/B 对照臂）。无帧",
-    "   （老资产或帧根未配置）退化为纯文本请求，不是错误。",
+    "   中帧，多模态 user content 为三段式 parts——材料 text 在前、帧",
+    "   parts 居中、「# 标签列表」候选 text 置尾（固定文本与帧尽量进",
+    "   公共前缀）；0 = 纯文本请求；负值 = 每个场景取头/中/尾帧（旧 v8",
+    "   行为，A/B 对照臂）；场景级 visual 腿只取当前场景关键帧",
+    "   （scene_visual_frame_parts）。无帧（老资产或帧根未配置）退化",
+    "   为纯文本请求，不是错误。",
+    "4. 重试：解析失败重调本批（3 轮）——SCORER_RETRY_HINT + 定向违规",
+    "   注记原文拼接在候选块之后（多模态拼在候选 text part 末尾），",
+    "   system 不变。",
 ])
 
 # 置信度三环节携带资产总标注（2026-12 配置页直观化；v5 口径 Phase 5
@@ -488,7 +436,8 @@ CLOSED_CONFIDENCE_CCONS_NOTE = "\n".join([
     "",
     "1. 材料（v5 证据腿重评）：每轮对启用腿集（desc/dialogue 恒跑、",
     "   visual 按 producer._visual_leg_on 同判据）各调一次 score_evidence",
-    "   （tags 槽单标签、trace 恒 None 不进漏斗）——腿材料/权重/哈希键",
+    "   （「# 标签列表」候选块单标签、trace 恒 None 不进漏斗）——腿",
+    "   材料/权重/哈希键",
     "   与生成时同源；visual 腿有帧时带关键帧图片（多模态 parts，与生成",
     "   同一组帧——多次判定同条件测量）。",
     "2. 调用：同一 run_id 下重复调用 2 次（第 1 次即生成时的原始判定，",

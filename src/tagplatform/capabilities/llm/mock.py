@@ -3,7 +3,8 @@
 与阶段 1 的 MockEmbedder 对应：无 random 模块、跨进程确定，全部行为由
 sha256 哈希驱动。按 prompt 内容识别三种模式（与任务 8 runner 的组装咬合；
 模式 A（封闭提取 v4 契约）已随 Phase 5 legacy 臂退役，2026-12-16——
-closed 生成统一走模式 D 的 v5 五段式 prompt，v4 形态 prompt 不再分流）：
+closed 生成统一走模式 D 的评分腿 prompt（system/user 消息结构），v4
+形态 prompt 不再分流）：
 - 模式 B（开放生成，2026-12 远端重写）：二阶段全片档（prompt 以
   `## 二阶段` 起头）走 `_open_generation(text, film=True)` 产出「多线
   叙事」候选，单场档走 film=False 产出「情感张力/人物冲突/情绪对峙」
@@ -22,8 +23,8 @@ closed 生成统一走模式 D 的 v5 五段式 prompt，v4 形态 prompt 不再
 - 模式 D（scorer 评分腿，材料渲染方案 Task 5 起 system/user 消息结构；
   闭环多腿评分腿的生成契约——closed 的另一契约是下方整库直选臂）：
   prompt 含「# 标签列表」（user 末尾候选块）且 system 评分标准段以
-  「评分标准（1-5）：」起头（旧五段式的「# 评分标准」节头下同样接该
-  行——Task 4 节头统一后过渡期两类形态都命中）→ 平契约
+  「评分标准（1-5）：」起头（五槽模板随材料渲染方案 Task 6 退役删除
+  ——评分腿唯此一形态）→ 平契约
   {"tags": [{tag_id, score, reason}]} 全量打分（候选全 tag_id 皆元素，
   无跳过）；分数哈希键 scorer_rel|{run_id}|{tag_id}（relevance 腿）/
   scorer_evi|{leg}|{run_id}|{tag_id}（证据腿，leg 由 system 角色段
@@ -73,7 +74,7 @@ _SCENE_BLOCK_RE = re.compile(r"^- scene_id：(\S+)$", re.MULTILINE)
 _CLOSED_TAG_RE = re.compile(r"^- tag_id：(\S+) 标签名称：(.+)$", re.MULTILINE)
 # 证据核验请求（services/generation/closed/confidence.py 的 Cver 自拼
 # 材料）：CLOSED_VERIFICATION_PROMPT 正文 + 判定表。核验 prompt 含场景行
-# 但无五段式节头，与模式 D 天然互斥（判别在前仅为口径清晰）
+# 但无评分腿节头锚，与模式 D 天然互斥（判别在前仅为口径清晰）
 _CLOSED_VERIFY_MARKER = "## 证据核验"
 _VERIFY_LINE_RE = re.compile(r"^- (.+?)｜(.+?)｜(.*)$", re.MULTILINE)
 # 联网搜索请求的标志节（services/generation/websearch/prompts.WEBSEARCH_MARKER
@@ -131,7 +132,8 @@ def _closed_verify_output(text: str, messages: list[dict]) -> dict:
     """closed Cver 核验（v2 模态两维）：确定性三模态判定输出。
 
     分流前提：prompt 含 _CLOSED_VERIFY_MARKER（"## 证据核验" 节只出现在
-    核验消息中，与模式 D 的五段式节头天然互斥）。输出新契约 modalities
+    核验消息中，与模式 D 的评分腿锚（评分标准段/「# 标签列表」）天然
+    互斥）。输出新契约 modalities
     JSON：
     - content 恒 relevant（整体资产文本必在 prompt 中）；
     - scene 按场景行有无（_SCENE_LINE_RE 命中即相关）；
@@ -163,11 +165,10 @@ def _closed_verify_output(text: str, messages: list[dict]) -> dict:
 
 # 评分腿 prompt 的判别锚。「# 标签列表」节由 scorer 的 user 末尾候选块
 # 渲染（tag_block 多目录候选块，节内自带 `## 候选标签` 节头）；stand 锚
-# = system 评分标准段节头「评分标准（1-5）：」（材料渲染方案 Task 5 的
-# system/user 消息结构——旧五段式的「# 评分标准」节头下同样接该行
-# （Task 4 节头统一），过渡期两类形态都命中）。「# 输入数据」在 user
-# 起头、候选块在 user 末尾——闭环多腿评分契约；closed 的另一生成契约
-# 是直选分支（_DIRECT_* 锚，判别在前）。
+# = system 评分标准段节头「评分标准（1-5）：」（材料渲染方案的
+# system/user 消息结构——五槽模板退役后评分腿唯此一形态）。「# 输入
+# 数据」在 user 起头、候选块在 user 末尾——闭环多腿评分契约；closed 的
+# 另一生成契约是直选分支（_DIRECT_* 锚，判别在前）。
 _SCORER_GOAL_HEADER = "# 目标"  # 直选缓删分支（_direct_output）的目标节锚
 _SCORER_STAND_HEADER = "评分标准（1-5）："
 _SCORER_TAGS_HEADER = "# 标签列表"
@@ -211,8 +212,7 @@ def _scorer_output(text: str, run_id: str) -> dict:
     """模式 D：scorer 评分腿输出（平契约 {tag_id, score, reason}，全量打分）。
 
     分流前提：prompt 含「评分标准（1-5）：」且「# 标签列表」（_extract_text
-    已拼 system+user——system 评分标准段 + user 末尾候选块；旧五段式
-    「# 评分标准」节头下同接该行，过渡期两类形态都命中）。候选行 =
+    已拼 system+user——system 评分标准段 + user 末尾候选块）。候选行 =
     `_CLOSED_TAG_RE` 解析「# 标签列表」之后的全文（候选块在 user 末尾，
     无结束节头；重试注记的「1.101、2.102」序号文本不匹配该行格式，天然
     不污染）——**每个候选 tag_id 恰一个元素**（拍板 1 全量打分契约：
@@ -640,11 +640,10 @@ class MockLLMClient:
             # 的 stand 锚「评分标准（1-5）：」互斥，置于评分腿分流之前）
             out = _direct_output(text, run_id)
         elif _SCORER_STAND_HEADER in text and _SCORER_TAGS_HEADER in text:
-            # 评分腿双锚（system 评分标准段节头 + user 末尾候选块；旧五段
-            # 式的「# 评分标准」节头下同接「评分标准（1-5）：」行，过渡期
-            # 两类形态都命中）——闭环多腿评分腿的生成契约（closed 的另一
-            # 契约是上一分支的整库直选；模式 A 已退役，v4 形态 prompt 落
-            # 默认空输出）
+            # 评分腿双锚（system 评分标准段节头 + user 末尾候选块——五槽
+            # 模板退役后评分腿唯此一形态）——闭环多腿评分腿的生成契约
+            # （closed 的另一契约是上一分支的整库直选；模式 A 已退役，v4
+            # 形态 prompt 落默认空输出）
             out = _scorer_output(text, run_id)
         else:
             out = {"tags": []}

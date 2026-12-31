@@ -162,8 +162,8 @@ def visual_frame_parts(spec: GenerationSpec,
 
 # ---- Task 5（材料渲染方案）：system prompt 组装 + 重试后缀 ----
 
-# format 槽空参反转义（T2 承重约定：str.format 的替换值不再重扫，直接
-# 代入会把 {{}} 双写花括号漏进最终 prompt）——模块级预反转义一次。
+# 输出要求常量空参反转义（T2 承重约定：str.format 的替换值不再重扫，
+# 直接代入会把 {{}} 双写花括号漏进最终 prompt）——模块级预反转义一次。
 _FORMAT_REF = SCORER_FORMAT_SCENE_REF.format()
 _FORMAT_NO_REF = SCORER_FORMAT_SCENE_NO_REF.format()
 

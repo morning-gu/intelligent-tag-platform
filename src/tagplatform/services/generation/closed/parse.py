@@ -21,7 +21,7 @@ client 层只管传输不做解析（client.py 的分工承诺），本模块把
 （parse_closed_output / _validate_closed_items / _check_five_point_score
 / _CLOSED_* 常量——元素 {tag_id, applicability, strengths} 三键 +
 三模态节 + evidences 场景 map）随 legacy 打分臂退役删除：
-producer 恒走 v5 多腿（prompt_version 7），生产链不再产生 v4 形态输出，
+producer 恒走 v5 多腿（prompt_version 8），生产链不再产生 v4 形态输出，
 历史沿革（v3 四层深 → v4 拍平、三处 v3 宽容兜底随结构删除）见 git 历史。v3.1 重复键钩子（_reject_duplicate_keys）原样保留
 （D6）——仍是平契约顶层的组成部分。
 

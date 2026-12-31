@@ -428,13 +428,13 @@ def test_verify_evidence_prompt_structure(session):
     assert text.rstrip().endswith(
         '不要输出其他文字。')
     assert '{"modalities": {"content"' in text
-    # 生成契约残留不出现（自拼材料红线）：v4 模板指令 + v5 五段式节头
+    # 生成契约残留不出现（自拼材料红线）：v4 模板指令 + 评分腿契约节头
     assert "只输出 JSON 数组" not in text
     assert "## 候选标签" not in text
     assert "## 评估流程" not in text
     assert "{{" not in text
     # 不复用生成 prompt（closed builds_prompt=True 后 spec.prompt_text 恒
-    # 空串——v5 生成契约的五段式节头也不得出现）
+    # 空串——评分腿契约节头（# 标签列表 等）也不得出现）
     assert "# 标签列表" not in text and "# 评分标准" not in text
 
 

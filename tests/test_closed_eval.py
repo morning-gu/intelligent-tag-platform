@@ -515,7 +515,7 @@ def test_run_completes_and_writes_artifacts(svc, root):
     assert meta["dataset"]["id"] == "emotion"
     assert meta["dataset"]["n_rows"] == 12  # 3 片 × 4 标签（gt 全表，含无内容片）
     assert len(meta["dataset"]["gt_sha8"]) == 8
-    assert meta["prompt"] == {"mode": "closed", "version": 7}
+    assert meta["prompt"] == {"mode": "closed", "version": 8}
     # 2027-01 三档消融：默认档（plot_dialogue_frame）留痕 = 全量口径
     assert meta["input_modality"] == "plot_dialogue_frame"
     assert meta["library"]["n_dirs"] == 1 and meta["library"]["n_tags"] == 4
@@ -632,10 +632,10 @@ def test_start_uses_passed_library_not_db(eval_setup):
 
 def test_start_input_modality_transmits_and_records(svc):
     """三档消融起跑透传：plot 档 → meta.input_modality 留痕、
-    prompt.version=7（producer 单臂 v7——v5 腿自带档位裁剪，无帧不再是
-    独立模板版本）、produced 行 evidence_count ≤ 2（v5 证据从 relevance
+    prompt.version=8（producer 单臂 v8——评分腿自带档位裁剪，无帧不再是
+    独立模板版本）、produced 行 evidence_count ≤ 2（证据从 relevance
     reason 的 scene_id 引用提取，mock reason 恰引一场景）；默认档
-    version=7（现行为红线，另见 test_run_completes）。"""
+    version=8（现行为红线，另见 test_run_completes）。"""
     with pytest.raises(EvalValidationError, match="input_modality"):
         svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                   input_modality="bogus")
@@ -645,27 +645,27 @@ def test_start_input_modality_transmits_and_records(svc):
     assert svc.get(run_id).status == "succeeded"
     meta = _read_meta(svc, run_id)
     assert meta["input_modality"] == "plot"
-    assert meta["prompt"] == {"mode": "closed", "version": 7}
+    assert meta["prompt"] == {"mode": "closed", "version": 8}
     for r in _raw_rows(svc, run_id):
         for p in r["produced"]:
             assert p["evidence_count"] <= 2  # reason 引用至多一场景（mock 契约）
 
 
 def test_start_input_modality_default_and_dialogue(svc):
-    """plot_dialogue 档：version=7（单臂，档位只裁 relevance 材料）但台词
-    保留；默认档留痕 plot_dialogue_frame + version=7；history 行带
+    """plot_dialogue 档：version=8（单臂，档位只裁 relevance 材料）但台词
+    保留；默认档留痕 plot_dialogue_frame + version=8；history 行带
     input_modality。"""
     run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                        input_modality="plot_dialogue", wait=True)
     meta = _read_meta(svc, run_id)
     assert meta["input_modality"] == "plot_dialogue"
-    assert meta["prompt"] == {"mode": "closed", "version": 7}
+    assert meta["prompt"] == {"mode": "closed", "version": 8}
 
     run_id2 = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                         wait=True)
     meta2 = _read_meta(svc, run_id2)
     assert meta2["input_modality"] == "plot_dialogue_frame"
-    assert meta2["prompt"] == {"mode": "closed", "version": 7}
+    assert meta2["prompt"] == {"mode": "closed", "version": 8}
 
     rows = svc.history()
     by_id = {row["run_id"]: row for row in rows}
@@ -2768,6 +2768,6 @@ def test_start_pipeline_strategy_is_the_default(svc):
         assert svc.get(run_id).status == "succeeded"
         meta = _read_meta(svc, run_id)
         assert meta["config"]["strategy"] == "pipeline"
-        assert meta["prompt"] == {"mode": "closed", "version": 7}
+        assert meta["prompt"] == {"mode": "closed", "version": 8}
 
 

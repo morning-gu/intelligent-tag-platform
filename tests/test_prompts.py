@@ -5,10 +5,11 @@
   Task 3 起 MODES 空置——closed 转自拼，无外部模板 mode）；
 - prompt registry 完备性守门：registry 各组条目与对应常量模块公开 str 常量一致，
   closed 组组装说明（含置信度三环节携带资产标注）按特征串对齐 services/generation
-  实际组装行为的守门（v5 口径，Phase 5 Task 3 重写）；
-- closed scorer 模板常量文案钉死：v5 五槽族 + 材料渲染方案各腿 system 常量族
+  实际组装行为的守门（system/user 口径，材料渲染方案 Task 6 重写）；
+- closed scorer 常量文案钉死：材料渲染方案各腿 system 常量族
   （SCORER_ROLE_* 角色段 + SCORER_STAND_RELEVANCE_SCENE/CHARACTER 视角化
-  评分标准，spec §9.4 逐字漂移锁，Task 4）；
+  评分标准，spec §9.4 逐字漂移锁）与输出要求/重试常量（v5 五槽模板已随
+  Task 6 退役删除）；
 - GET /api/v1/prompts 与 GET /api/v1/prompts/registry 端点契约、mode 过滤与权限。
 """
 
@@ -25,8 +26,6 @@ from tagplatform.capabilities.prompts import (
 )
 from tagplatform.capabilities.prompts.templates import (
     SCORER_FORMAT_SCENE_REF,
-    SCORER_GOAL_EVIDENCE_CONTENT,
-    SCORER_GOAL_RELEVANCE_CONTENT,
     SCORER_RETRY_HINT,
     SCORER_ROLE_CHARACTER_EVIDENCE_DESC,
     SCORER_ROLE_CHARACTER_EVIDENCE_DIALOGUE,
@@ -43,7 +42,6 @@ from tagplatform.capabilities.prompts.templates import (
     SCORER_STAND_RELEVANCE,
     SCORER_STAND_RELEVANCE_CHARACTER,
     SCORER_STAND_RELEVANCE_SCENE,
-    SCORER_TEMPLATE_TEXT,
 )
 
 
@@ -129,16 +127,21 @@ def test_prompts_endpoint_contract_filter_and_non_admin_read(client):
 def test_registry_closed_assembly_notes(client):
     """组装说明常量（置信度配套展示）：closed 组 5 条说明逐一按特征串
     钉死——说明文案与 services/generation 的实际组装行为对齐的守门
-    （v5 口径，Phase 5 Task 3 重写：五槽自拼 / 证据腿重评 / v5 词表
-    Cmod 占位）。"""
+    （system/user 口径，材料渲染方案 Task 6 重写：消息结构与统一材料 /
+    证据腿重评 / v5 词表 Cmod 占位）。"""
     groups = {g["module"]: g for g in client.get("/api/v1/prompts/registry").json()}
     items = {i["name"]: i["text"] for i in groups["closed"]["items"]}
-    # v5 组装：五槽模板 + input 槽（原始资产插入位置）+ 候选块 + 关键帧
+    # system/user 组装（材料渲染方案 Task 6）：消息结构 + user 两节锚 +
+    # 输出要求/重试常量引用 + 候选块 + 关键帧；五槽模板名随退役清出说明
     assert "原始资产插入位置" in items["CLOSED_ASSEMBLY_NOTE"]
-    assert "SCORER_TEMPLATE_TEXT" in items["CLOSED_ASSEMBLY_NOTE"]
+    assert "# 输入数据" in items["CLOSED_ASSEMBLY_NOTE"]
+    assert "# 标签列表" in items["CLOSED_ASSEMBLY_NOTE"]
+    assert "SCORER_FORMAT_SCENE_REF" in items["CLOSED_ASSEMBLY_NOTE"]
+    assert "SCORER_RETRY_HINT" in items["CLOSED_ASSEMBLY_NOTE"]
     assert "render_multi_dir_candidate_block" in items["CLOSED_ASSEMBLY_NOTE"]
-    assert "relevance_material" in items["CLOSED_ASSEMBLY_NOTE"]
+    assert "content_relevance_material" in items["CLOSED_ASSEMBLY_NOTE"]
     assert "关键帧" in items["CLOSED_ASSEMBLY_NOTE"]
+    assert "SCORER_TEMPLATE_TEXT" not in items["CLOSED_ASSEMBLY_NOTE"]
     # 置信度三环节携带资产总标注：Ccons 证据腿重评、Cver 自拼、Cmod 纯本地
     assert "携带资产" in items["CLOSED_CONFIDENCE_ASSETS_NOTE"]
     assert "关键帧" in items["CLOSED_CONFIDENCE_ASSETS_NOTE"]
@@ -157,34 +160,17 @@ def test_registry_closed_assembly_notes(client):
     assert "0.5 占位" in items["CLOSED_CONFIDENCE_CMOD_NOTE"]
 
 
-# —— closed scorer v5 统一模板常量组（spec §3/§4.3，文案逐字）——
-
-
-def test_scorer_template_slots():
-    """五段式骨架：5 个占位符齐备且 format 后全部消费，五节头逐字在位
-    （过渡期钉五段式模板常量本身——材料渲染方案 Task 5 起 scorer 消息
-    结构已切 system/user，模板退役删除在 Task 6）。"""
-    text = SCORER_TEMPLATE_TEXT.format(goal="G", stand="S", tags="T",
-                                       input="I", format="F")
-    for section in ("# 目标", "# 评分标准", "# 标签列表", "# 输入数据", "# 输出要求"):
-        assert section in text
-    for slot in ("goal", "stand", "tags", "input", "format"):
-        assert "{" + slot + "}" not in text  # 全部占位符已消费
-
-
-def test_scorer_evidence_goal_has_modality_slot():
-    """内容级证据 goal 含 {modality_name} 占位符（腿名注入，合法占位符
-    而非字面花括号——{content} 先例）。"""
-    assert "{modality_name}" in SCORER_GOAL_EVIDENCE_CONTENT
+# —— closed scorer 输出要求与重试常量组（spec §3.5/§4.3，文案逐字）——
 
 
 def test_scorer_copy_pins():
     """文案钉死：全量打分句（format 与 retry hint 各一份）、两份评分
-    标准 1 分档锚句、内容级相关性 goal 的全片视角。"""
+    标准 1 分档锚句、内容级 relevance 角色段的全片视角（五槽 GOAL 常量
+    已退役——goal 差异并入 SCORER_ROLE_*）。"""
     assert "不得跳过" in SCORER_FORMAT_SCENE_REF and "不得跳过" in SCORER_RETRY_HINT
     assert "1 = 标签与内容完全不相关" in SCORER_STAND_RELEVANCE
     assert "1 = 该模态无支持或反驳该标签的证据" in SCORER_STAND_EVIDENCE
-    assert "全片视角" in SCORER_GOAL_RELEVANCE_CONTENT
+    assert "全片视角" in SCORER_ROLE_CONTENT_RELEVANCE
 
 
 def test_scorer_v7_prompt_medicine_pins():

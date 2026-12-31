@@ -19,7 +19,8 @@
 三个分量的取材（与 producer 判定口径一一对应）：
 - Ccons 重评（v5 口径，Phase 5 Task 2）：单标签经 closed/scorer 证据腿
   重评——每轮对启用腿集（desc/dialogue 恒跑、visual 按 producer.
-  `_visual_leg_on` 同判据）各调一次 `score_evidence`（单标签 tags 槽，
+  `_visual_leg_on` 同判据）各调一次 `score_evidence`（单标签候选进
+  user「# 标签列表」候选块，
   trace 恒 None 不进漏斗），腿分经 `fuse_sevi` 按 cfg.scorer_evi_weights
   归一融合得该轮 Sevi——腿集/权重/材料/哈希键与生成时同源（mock 端
   `scorer_evi|{leg}|{run_id}|{tag_id}` 与生成共键，同 run_id 重调同分 →
@@ -352,7 +353,8 @@ def _reconsistency_sevi(
 
     每轮对启用腿集（desc/dialogue 恒跑、visual 按 `_visual_leg_on`——
     与生成时同一判据同一权重 cfg.scorer_evi_weights）各调一次
-    `score_evidence`（tags 槽单标签 `[{"tag_id"}]`，单批一次调用，trace
+    `score_evidence`（候选块单标签 `[{"tag_id"}]`——user「# 标签列表」，
+    单批一次调用，trace
     恒 None——重评不进漏斗），腿分经 `fuse_sevi` 按权重归一融合得该轮
     Sevi——与 producer 生成时该标签的 Sevi 计算同源（腿集/权重/材料/
     mock 哈希键全同，Review Focus 2：方差测的才是稳定性）。返回
