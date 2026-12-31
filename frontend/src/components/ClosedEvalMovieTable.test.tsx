@@ -139,7 +139,6 @@ const SUMMARY: MovieSummaryPayload = {
       n_produced: 4,
       n_relevant: 0,
       scene_scope: 'all',
-      scene_scope: 'all',
       funnel: {
         n_recall: 4,
         n_mentioned: 4,
