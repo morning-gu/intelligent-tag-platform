@@ -162,8 +162,8 @@ def test_registry_closed_assembly_notes(client):
 
 def test_scorer_template_slots():
     """五段式骨架：5 个占位符齐备且 format 后全部消费，五节头逐字在位
-    （Task 5 MockLLM 以「# 评分标准」+「# 标签列表」判别 v5 prompt——
-    互斥锚，v4 模板无此节头）。"""
+    （过渡期钉五段式模板常量本身——材料渲染方案 Task 5 起 scorer 消息
+    结构已切 system/user，模板退役删除在 Task 6）。"""
     text = SCORER_TEMPLATE_TEXT.format(goal="G", stand="S", tags="T",
                                        input="I", format="F")
     for section in ("# 目标", "# 评分标准", "# 标签列表", "# 输入数据", "# 输出要求"):

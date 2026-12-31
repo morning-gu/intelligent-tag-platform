@@ -41,7 +41,8 @@ from conftest import MOCK_EMBEDDER, MOCK_LLM
 from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.llm.client import LLMResponse
-from tagplatform.capabilities.llm.mock import _extract_text, _score_five_point
+from tagplatform.capabilities.llm.mock import (
+    _extract_text, _scorer_leg_of_role, _score_five_point)
 from tagplatform.services.generation import Evidence, GenerationSpec, ProducedTag
 from tagplatform.services.generation.assemble import _render_content_text
 from tagplatform.services.generation.closed.confidence import (
@@ -238,28 +239,28 @@ def test_sanitize_name():
 # ---- 桩 LLM：按调用分流（重评证据腿 / 核验） ----
 
 def _scorer_tag_id(text: str) -> str:
-    """五段式重评 prompt 的「# 标签列表」节内首个 tag_id（与 mock 同口径）。"""
-    section = (text.partition("# 标签列表")[2]
-               .partition("# 输入数据")[0])
+    """评分腿 user 的「# 标签列表」节内首个 tag_id（与 mock 同口径——
+    候选块在 user 末尾，无结束节头）。"""
+    section = text.partition("# 标签列表")[2]
     match = re.search(r"^- tag_id：(\S+) 标签名称：", section, re.MULTILINE)
     return match.group(1)
 
 
 def _scorer_leg(text: str) -> str:
-    """重评 prompt 的腿名（goal 节 modality_name 词表——mock 同口径）。"""
-    goal = text.partition("# 目标")[2].partition("# 评分标准")[0]
-    return next((name for token, name in (
-        ("场景描述", "desc"), ("场景台词", "dialogue"),
-        ("场景视觉", "visual")) if token in goal), "desc")
+    """重评 prompt 的腿名（system 角色段「仅根据」子句——mock 同口径）。"""
+    leg = _scorer_leg_of_role(text.partition("评分标准（1-5）：")[0])
+    assert leg != "rel"  # 重评请求都是证据腿
+    return leg
 
 
 class _ScriptedConfLLM:
     """置信度环节专用桩：按 prompt 特征分流，计数调用次数。
 
-    - 五段式证据腿 prompt（「# 评分标准」+「# 标签列表」+ goal 含
-      「证据的充分程度」）：Ccons 重评请求 → 按轮序取 rounds[i] 的该腿
-      分值，输出 v5 平契约 {"tags": [{tag_id, score, reason}]}（单标签
-      批，tag_id 从「# 标签列表」节解析——与 mock 模式 D 同口径）；
+    - 评分腿请求（system 评分标准段「评分标准（1-5）：」+ user「# 标签
+      列表」候选块——mock 模式 D 双锚同口径）：Ccons 重评请求 → 按轮序
+      取 rounds[i] 的该腿分值，输出平契约
+      {"tags": [{tag_id, score, reason}]}（单标签批，tag_id 从「# 标签
+      列表」节解析、腿名从 system 角色段「仅根据」子句判别）；
     - 含 "## 证据核验"：Cver 核验请求 → 返回三模态判定 JSON
       （verify_output，默认单模态 content：Rn=1 充分 T=V=4 → Cver=0.75）；
     - 其余：抛 AssertionError（置信度环节不应发其他请求）。
@@ -301,7 +302,7 @@ class _ScriptedConfLLM:
             return LLMResponse(
                 content=json.dumps(self._verify, ensure_ascii=False),
                 usage={}, raw={}, ok=True)
-        if "# 评分标准" in text and "# 标签列表" in text:
+        if "# 标签列表" in text and "评分标准（1-5）：" in text:
             with self._lock:
                 round_scores = self._rounds[
                     (self.re_calls // len(self._legs)) % len(self._rounds)]
@@ -525,7 +526,7 @@ def test_apply_confidence_threads_applicability_reason(session, tmp_path):
 
         def complete(self, messages, run_id, json_mode=True):
             text = _extract_text(messages)
-            if "# 评分标准" in text and "# 标签列表" in text:
+            if "# 标签列表" in text and "评分标准（1-5）：" in text:
                 item = {"tag_id": _scorer_tag_id(text), "score": 5,
                         "reason": "重评判定理由"}
                 return LLMResponse(content=json.dumps({"tags": [item]},
@@ -867,7 +868,7 @@ def test_reconsistency_sevi_via_evidence_legs(session, tmp_path):
     class CaptureLLM:
         model = "cap"
         def complete(self, messages, run_id, json_mode=True):
-            captured.append(messages[0]["content"])
+            captured.append(messages)
             return LLMResponse(content=json.dumps({"tags": [{
                 "tag_id": "tag_g_00", "score": 4,
                 "reason": "重评判定理由"}]}, ensure_ascii=False),
@@ -884,26 +885,37 @@ def test_reconsistency_sevi_via_evidence_legs(session, tmp_path):
     assert scores == pytest.approx([0.75, 0.75])
     assert len(captured) == 6  # 2 轮 × 3 腿
     for round_start in (0, 3):
-        desc_prompt = captured[round_start]
-        dialogue_prompt = captured[round_start + 1]
-        visual_content = captured[round_start + 2]
-        # desc/dialogue 腿：纯文本消息，五段式头 + 单标签 tags 槽
-        assert isinstance(desc_prompt, str) and isinstance(dialogue_prompt, str)
-        for prompt in (desc_prompt, dialogue_prompt):
-            assert prompt.startswith("# 目标\n")
-            assert "# 评分标准\n" in prompt and "# 标签列表\n" in prompt
-            assert "- tag_id：tag_g_00 标签名称：类型标签0" in prompt
-        # 材料按腿裁剪：desc 材料无台词行、dialogue 材料有
-        assert "台词：" not in desc_prompt
-        assert "台词：" in dialogue_prompt
-        # visual 腿：多模态 parts（text part 完整五段式正文 + 帧跟后）
-        assert isinstance(visual_content, list)
-        assert visual_content[0]["type"] == "text"
-        text_part = visual_content[0]["text"]
-        assert text_part.startswith("# 目标\n")
-        assert "场景视觉" in text_part  # goal 注入视觉腿词表
-        assert "- tag_id：tag_g_00 标签名称：类型标签0" in text_part
-        rest = visual_content[1:]
+        desc_msgs = captured[round_start]
+        dialogue_msgs = captured[round_start + 1]
+        visual_msgs = captured[round_start + 2]
+        for msgs in (desc_msgs, dialogue_msgs, visual_msgs):
+            assert [m["role"] for m in msgs] == ["system", "user"]
+        # desc/dialogue 腿：user 纯文本（材料 + 「# 标签列表」候选块）
+        assert isinstance(desc_msgs[1]["content"], str)
+        assert isinstance(dialogue_msgs[1]["content"], str)
+        for system, user in ((desc_msgs[0]["content"], desc_msgs[1]["content"]),
+                             (dialogue_msgs[0]["content"],
+                              dialogue_msgs[1]["content"])):
+            assert "你是影视内容证据评审员" in system  # 角色定位段
+            assert "评分标准（1-5）：" in system  # 证据腿评分标准段
+            assert user.startswith("# 输入数据\n")
+            assert "# 标签列表" in user
+            assert "- tag_id：tag_g_00 标签名称：类型标签0" in user
+        # 角色段按腿限定模态（mock 判别同口径）
+        assert "仅根据全部场景的场景描述" in desc_msgs[0]["content"]
+        assert "仅根据全部场景的台词" in dialogue_msgs[0]["content"]
+        # 材料按腿裁剪：desc 材料无台词节、dialogue 材料有
+        assert "台词：" not in desc_msgs[1]["content"]
+        assert "台词：" in dialogue_msgs[1]["content"]
+        # visual 腿：三段式 parts（材料 text、帧 parts、候选 text）
+        assert isinstance(visual_msgs[1]["content"], list)
+        parts = visual_msgs[1]["content"]
+        assert parts[0]["type"] == "text"
+        assert parts[0]["text"].startswith("# 输入数据\n")
+        assert "仅根据关键帧" in visual_msgs[0]["content"]  # 视觉角色段
+        assert "- tag_id：tag_g_00 标签名称：类型标签0" in parts[-1]["text"]
+        assert parts[-1]["text"].startswith("\n\n# 标签列表\n")
+        rest = parts[1:-1]
         assert rest[0]["type"] == "text"
         assert "〔关键帧〕scene_001" in rest[0]["text"]
         assert rest[1]["type"] == "image_url"

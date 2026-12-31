@@ -39,7 +39,7 @@ fastapi/sqlalchemy（分层约束同 scorer/mock）。
 角色级三腿（Task 3；`目标角色：` 节替代人物列表，spec §8；字段矩阵
 §4.1——出场场景全部台词/人物情绪仅目标角色，背景音乐/音频事件不进
 角色级）。出场判定 = `scene.character_ids` 含 `character.character_id`
-（表序保持，scorer.character_scenes 同口径）：
+（表序保持，producer 场景池挂载同口径）：
 - character_relevance_material：目标角色头 + `出场场景：` 节 + 出场场景块
   （场景描述/氛围/地点 + 目标角色情绪（`ce.character` ∈ {name, *aliases}
   命中行、无记录省整行、不做台词情绪回推，§8.1 拍板）+ 全部台词（不按
@@ -160,7 +160,7 @@ def _target_character_line(character: Character) -> str:
     """目标角色行 `- {name}：{description}，别名：{、连接 aliases}`。
 
     description/aliases 各自空则省对应段（空值省略 §4.3）；别名 `、`
-    连接（scorer.character_line 同连接口径）；角色级材料以该单行替代
+    连接（spec §8.2 逐字款式）；角色级材料以该单行替代
     人物列表（字段矩阵 §4.1，不受 `_MAX_CAST_LINES` 约束）。
     """
     line = f"- {character.name}"
@@ -173,7 +173,7 @@ def _target_character_line(character: Character) -> str:
 
 def _character_scenes(spec: GenerationSpec, character: Character) -> list[Scene]:
     """角色出场场景列表：scene.character_ids 含 character.character_id
-    （表序保持，scorer.character_scenes 同口径）。"""
+    （表序保持，producer 场景池挂载同口径）。"""
     return [scene for scene in spec.content.content.scenes
             if character.character_id in (scene.character_ids or [])]
 

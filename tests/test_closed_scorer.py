@@ -1,4 +1,4 @@
-"""closed scorer 拆分（Phase 1+2）测试：平契约解析 + 材料渲染。
+"""closed scorer 测试：平契约解析 + 消息结构（system/user）+ mock 腿判别。
 
 覆盖契约（2026-12-15
 拍板 §0-1 全量打分）：
@@ -10,46 +10,32 @@
   引用不再硬拒——提取端对无引用 reason 产出空 evidence；
 - 围栏剥离与键控顶层（复用 v4 同一把尺子）。
 
-Task 3 追加（材料渲染 + 多目录候选块，spec §3.3/§3.4、拍板 §0-3/§0-4）：
-- relevance 材料：台词随 input_modalities 档位（plot 滤除、plot_dialogue
-  保留，台词情绪回推同关）；
-- desc 材料：仅描述/氛围/地点（无台词/人物情绪/音乐/声音——仅描述
-  模态材料，spec §2.4 台词从 scene 模态拆出）；
-- dialogue 材料：仅台词缩进行（tone 空则省），场景行照排；
-- 多目录候选块：单个 `## 候选标签` 节、目录头/标签行与
-  render_candidate_block 完全同款（单目录入参逐字节相等为门）；
-- visual_frame_parts：帧预算三档（正=时长降序前 N 中帧 / 0=空 / 负=
-  头中尾三帧）+ 平局稳定排序 + 无帧档门控（拍板 3：帧腿默认关）。
+材料渲染方案 Task 5 追加（system/user 消息结构 + mock 判别重写，spec
+§9.2-§9.4）：11 腿全切 [system, user] 两消息——system = 角色定位段 +
+评分标准段 (+ 题材细则，genre 仅 content:relevance) + 输出要求段
+（_system_prompt 11 键映射）；user = materials.py 材料 + 「# 标签列表」
+候选块（候选块收尾），重试后缀拼候选块之后、system 不变；多模态
+（visual）user content 三段式 parts（材料 text、帧 parts、候选 text）。
+材料断言归 tests/test_closed_materials.py（九函数全量逐字锁），本文件
+只保留 legacy relevance_material 档位用例。
 
-Task 5 追加（MockLLM v5 腿输出，spec §3.5）：五段式 prompt 识别（
-「# 评分标准」+「# 标签列表」双互斥锚，先于 v4 `## 候选标签` 判）→
-平契约 mock 全量打分；分数哈希键 scorer_rel|… / scorer_evi|{leg}|…
-钉住（腿判别经 goal 节 modality_name 词表）、无场景行钳 2、mock 输出
-过 parse_unified_output 尺子与 v4 路径零改动。
+- mock 模式 D 判别重写：stand 锚「评分标准（1-5）：」（system 段）+
+  「# 标签列表」（user 末尾）双锚分流；证据腿由 system 角色段「仅根据
+  …」子句模态词判别（场景描述→desc、关键帧→visual、台词→dialogue、
+  兜底 desc）；分数哈希键 scorer_rel|… / scorer_evi|{leg}|… 钉住、
+  无场景行钳 2、mock 输出过 parse_unified_output 尺子。
+- _parse_scenes 双格式：旧 `- sid [start-end] desc` 行（legacy 材料/Cver）
+  与新 `- scene_id：sid` 行（materials.py 场景块首行）混排两类都出。
 
-Task 6 追加（relevance 腿 score_relevance，spec §4.2/§4.3）：全候选
-按 relevance_batch 切批（尾批不足照常、空候选不调用）；五段式 prompt
-五槽组装（format 槽空参 .format() 反转义的承重约定 + 纯文本消息）；
-v7 双次尝试（attempt 2 = prompt + SCORER_RETRY_HINT、传输失败
-RuntimeError、两败 LLMParseError）；trace note_batch(dir_id="relevance")
-+ resolve(tag_id, "scored") 中间态；返回候选序汇总（与模型输出序无关）。
+历史段落（Task 3/6/7/批级并行 2027-01）的行为契约延续：多目录候选块、
+切批/重试/传输失败/trace 语义、extract_evidence/fuse_sevi、帧预算三档、
+并行等价锚——断言随消息结构同步更新，编排语义零改动。
 
-Task 7 追加（证据腿 + Evidence 提取 + Sevi 融合，spec §4.2/§5.3/拍板
-§0-3/§0-7）：三腿 score_evidence（desc/dialogue/visual，modality_name
-词表注入 goal；visual 腿 text part = desc_material——T7 ruling ②，场景
-行承载 scene_id 引用与 mock 出分；帧消息形状镜像 producer 的条件形状）；
-过门判定 dict 只有 tag_id——目录/标签信息全查 spec.library（T7 判决
-A 案：tag(tag_id)→TagDef→directory(dir_id)，库缺席回退「未分类」+名称
-=tag_id）；证据腿 trace 只 note_batch(dir_id=f"evi_{leg}")、不 resolve；
-dialogue_material 台词行上限 3/场景（T7 ruling ①，镜像 assemble
-_MAX_DIALOGUE_LINES）；extract_evidence 正则提证去重保序+未知场景跳过；
-fuse_sevi 按启用腿（scores 中且 w>0）归一后 Σ w·(score−1)/4（计划原文
-期望 0.5 系笔误，修正为 0.75——处置沿 T4 计划笔误先例）。
-
-终审 Minor 3 追加（2026-12-15，漂移哨兵）：跨模块手抄逐字对齐的两处
-双胞胎各设一把锁——_pick_head_mid_tail（scorer 副本 ↔ producer 原件，
-同帧序列同选）与证据腿词表（scorer._EVIDENCE_LEGS ↔ mock.
-_SCORER_MODALITY_LEGS，互转相等）。锁只防漂移，不新增行为。
+终审 Minor 3 漂移哨兵（2026-12-15 起，Task 5 换锁）：跨模块手抄逐字
+对齐的两处各设一把锁——_pick_head_mid_tail（scorer 副本 ↔ producer
+原件，同帧序列同选）与 11 条 SCORER_ROLE_* 常量 ↔ mock「仅根据」子句
+判别（relevance 段无「仅根据」，证据段含模态词）。锁只防漂移，不新增
+行为。
 """
 
 import base64
@@ -58,8 +44,20 @@ import json
 import pytest
 
 from tagplatform.capabilities.llm.client import LLMResponse
-from tagplatform.capabilities.llm.mock import _SCORER_MODALITY_LEGS
-from tagplatform.schemas import ContentJSON
+from tagplatform.capabilities.llm.mock import (
+    MockLLMClient, _parse_scenes, _scorer_leg_of_role, _score_five_point)
+from tagplatform.capabilities.prompts.templates import (
+    SCORER_FORMAT_SCENE_NO_REF, SCORER_FORMAT_SCENE_REF,
+    SCORER_RETRY_HINT, SCORER_ROLE_CHARACTER_EVIDENCE_DESC,
+    SCORER_ROLE_CHARACTER_EVIDENCE_DIALOGUE,
+    SCORER_ROLE_CHARACTER_RELEVANCE, SCORER_ROLE_CONTENT_EVIDENCE_DESC,
+    SCORER_ROLE_CONTENT_EVIDENCE_DIALOGUE,
+    SCORER_ROLE_CONTENT_EVIDENCE_VISUAL, SCORER_ROLE_CONTENT_RELEVANCE,
+    SCORER_ROLE_SCENE_EVIDENCE_DESC, SCORER_ROLE_SCENE_EVIDENCE_DIALOGUE,
+    SCORER_ROLE_SCENE_EVIDENCE_VISUAL, SCORER_ROLE_SCENE_RELEVANCE,
+    SCORER_STAND_EVIDENCE, SCORER_STAND_GENRE_REFINE,
+    SCORER_STAND_RELEVANCE, SCORER_STAND_RELEVANCE_CHARACTER,
+    SCORER_STAND_RELEVANCE_SCENE)
 from tagplatform.schemas.content import (
     AssetInfo, AudioEvent, Character, ContentBody, Dialogue, DialogueEmotion,
     MetaInfo, Scene, TimeRange)
@@ -71,10 +69,10 @@ from tagplatform.services.generation.closed.producer import (
 from tagplatform.services.generation.closed.recall import RecallCandidate
 from tagplatform.services.generation.closed.run_config import ClosedRunConfig
 from tagplatform.services.generation.closed.scorer import (
-    _EVIDENCE_LEGS, _batch_splits, _pick_head_mid_tail, desc_material,
-    dialogue_material, extract_evidence, fuse_sevi, relevance_material,
-    score_evidence, score_relevance, visual_frame_parts)
+    _batch_splits, _pick_head_mid_tail, extract_evidence, fuse_sevi,
+    relevance_material, score_evidence, score_relevance, visual_frame_parts)
 from tagplatform.services.generation.trace import ProduceTrace, TraceCandidate
+from tagplatform.schemas import ContentJSON
 
 def _ok(content, ids, **kw):
     return parse_unified_output(content, ids, **kw)
@@ -254,35 +252,9 @@ def test_group_tags_by_dir_falls_back_for_missing_directory():
     assert group_tags_by_dir(None, [orphan]) == expected
 
 
-def test_desc_material_excludes_dialogue():
-    mat = desc_material(_spec())
-    assert "台词：" not in mat and "氛围：" in mat
-
-
-def test_desc_material_only_description_modality():
-    """desc 材料 = 仅描述模态：场景行 + 氛围/地点缩进行，其余明细全无。"""
-    mat = desc_material(_spec())
-    assert "《示例电影》" in mat and "摘要：影片整体剧情摘要" in mat
-    assert "人物：角色A（主角）" in mat
-    assert "- scene_001 [120000-180000] 两名人物在仓库中发生激烈争执" in mat
-    assert "  氛围：压抑、孤独" in mat and "  地点：雨夜街头" in mat
-    assert "人物情绪：" not in mat  # 台词情绪回推不进描述腿
-    assert "音乐：" not in mat and "声音：" not in mat
-
-
-def test_dialogue_material_only_dialogue():
-    mat = dialogue_material(_spec())
-    assert "台词：" in mat and "氛围：" not in mat and "音乐：" not in mat
-
-
-def test_dialogue_material_line_format():
-    """台词行 `{speaker}（{tone}）：{text}`，tone 空则省；场景行照排。"""
-    mat = dialogue_material(_spec())
-    assert "  台词：角色A（愤怒）：你为什么要背叛我？" in mat
-    assert "  台词：角色B：我没有。" in mat  # 无情绪 → 括号整体省略
-    assert "- scene_001 [120000-180000] 两名人物在仓库中发生激烈争执" in mat
-    assert "- scene_002 [200000-260000] 角色A独自在雨夜街头徘徊" in mat
-    assert "声音：" not in mat and "人物情绪：" not in mat
+# （材料渲染层九函数的内容断言归 tests/test_closed_materials.py——本文件
+# 只保留 legacy relevance_material 的档位用例：llm_recall 仍消费该函数，
+# 档位语义不随 Task 5 漂移。）
 
 
 def test_relevance_material_follows_modality():
@@ -382,65 +354,73 @@ def test_visual_frame_parts_tie_and_frameless(tmp_path):
     assert _frame_bytes(imgs[0]) == b"s1f3"  # 平局 → 场景序靠前的 scene_001
 
 
-# ---- Task 5: MockLLM v5 腿输出 ----
+# ---- Task 5（材料渲染方案）：mock 评分腿判别（system/user 消息结构） ----
 
-_V5_MATERIAL = "\n".join([
-    "《示例电影》",
-    "摘要：影片整体剧情摘要",
-    "人物：角色A（主角）",
-    "- scene_001 [0-1000] 两名人物在仓库中争执",
-    "- scene_002 [1000-2000] 角色A独自在雨夜街头徘徊",
+_NEW_MATERIAL = "\n".join([
+    "影片标题：《示例电影》",
+    "剧情梗概：影片整体剧情摘要",
+    "人物列表：",
+    "- 角色A：主角",
+    "",
+    "场景列表：",
+    "- scene_id：scene_001",
+    "  场景描述：两名人物在仓库中争执",
+    "",
+    "- scene_id：scene_002",
+    "  场景描述：角色A独自在雨夜街头徘徊",
 ])
 
+_NO_SCENE_MATERIAL = ("影片标题：《示例电影》\n"
+                      "剧情梗概：title-only 资产，无场景行")
 
-def _build_v5_prompt(goal, stand, tags, material):
-    """手拼五段式 v5 腿 prompt（Task 6 组装器未成——同形替代品）。
 
-    五槽经 SCORER_TEMPLATE_TEXT 原生 format：goal/stand 直取模板常量
-    （自身无花括号）；tags 槽走 render_multi_dir_candidate_block（Task 3
-    渲染器，Task 6 的同款注入路径——`## 候选标签` 块落在「# 标签列表」
-    节内，v4 标志与 v5 锚同场的现实形态）；format 槽先
-    SCORER_FORMAT_SCENE_REF.format() 空参反转义（T2 实测：format 值不经
-    二次 str.format，双写花括号须先还原成模型实际看到的单花括号）。
-    """
-    from tagplatform.capabilities.prompts.templates import (
-        SCORER_FORMAT_SCENE_REF, SCORER_TEMPLATE_TEXT)
+def _test_candidate_block(tags) -> str:
     from tagplatform.services.generation.closed.tag_block import (
         render_multi_dir_candidate_block)
-    return SCORER_TEMPLATE_TEXT.format(
-        goal=goal, stand=stand,
-        tags=render_multi_dir_candidate_block(
-            [("情绪-测试", "测试目录",
-              [(tag_id, name, "标签描述", ()) for tag_id, name in tags])]),
-        input=material, format=SCORER_FORMAT_SCENE_REF.format())
+    return render_multi_dir_candidate_block(
+        [("情绪-测试", "测试目录",
+          [(tag_id, name, "标签描述", ()) for tag_id, name in tags])])
 
 
-def _build_relevance_prompt_for_test(tags):
-    from tagplatform.capabilities.prompts.templates import (
-        SCORER_GOAL_RELEVANCE_CONTENT, SCORER_STAND_RELEVANCE)
-    return _build_v5_prompt(SCORER_GOAL_RELEVANCE_CONTENT,
-                            SCORER_STAND_RELEVANCE, tags, _V5_MATERIAL)
+def _scorer_messages(role, stand, tags, material=_NEW_MATERIAL,
+                     fmt=SCORER_FORMAT_SCENE_REF):
+    """手拼 system/user 两消息评分腿请求（score_* 组装器的同形替代品）。"""
+    return [
+        {"role": "system", "content": "\n\n".join(
+            [role, stand, fmt.format()])},
+        {"role": "user", "content": "# 输入数据\n" + material
+            + "\n\n# 标签列表\n" + _test_candidate_block(tags)},
+    ]
 
 
-def _build_evidence_prompt_for_test(tags, modality_name):
-    from tagplatform.capabilities.prompts.templates import (
-        SCORER_GOAL_EVIDENCE_CONTENT, SCORER_STAND_EVIDENCE)
-    return _build_v5_prompt(
-        SCORER_GOAL_EVIDENCE_CONTENT.format(modality_name=modality_name),
-        SCORER_STAND_EVIDENCE, tags, _V5_MATERIAL)
+def _relevance_messages(tags, material=_NEW_MATERIAL,
+                        fmt=SCORER_FORMAT_SCENE_REF):
+    return _scorer_messages(SCORER_ROLE_CONTENT_RELEVANCE,
+                            SCORER_STAND_RELEVANCE, tags, material, fmt)
+
+
+_EVIDENCE_ROLES = {"desc": SCORER_ROLE_CONTENT_EVIDENCE_DESC,
+                   "dialogue": SCORER_ROLE_CONTENT_EVIDENCE_DIALOGUE,
+                   "visual": SCORER_ROLE_CONTENT_EVIDENCE_VISUAL}
+
+
+def _evidence_messages(tags, leg, material=_NEW_MATERIAL,
+                       fmt=SCORER_FORMAT_SCENE_REF):
+    return _scorer_messages(_EVIDENCE_ROLES[leg], SCORER_STAND_EVIDENCE,
+                            tags, material, fmt)
 
 
 def test_mock_scorer_output_full_coverage():
     """must-score-all：候选全 tag_id 皆元素（无按 tag_id 抽签跳过——模式 A
     的 ~40% 选中抽签已随 v4 臂退役）。"""
-    from tagplatform.capabilities.llm.mock import _scorer_output
     tags = [("101", "happy"), ("102", "sad"), ("103", "calm"),
             ("104", "tense"), ("105", "mellow"), ("106", "wild")]
-    out = _scorer_output(_build_relevance_prompt_for_test(tags), "run-x")
-    ids = [e["tag_id"] for e in out["tags"]]
+    resp = MockLLMClient().complete(_relevance_messages(tags), "run-x")
+    items = json.loads(resp.content)["tags"]
+    ids = [e["tag_id"] for e in items]
     assert set(ids) == {tag_id for tag_id, _ in tags}
     assert len(ids) == len(tags)  # 无重复元素
-    for e in out["tags"]:
+    for e in items:
         assert set(e) == {"tag_id", "score", "reason"}  # 平契约三键
         assert 1 <= e["score"] <= 5 and e["reason"]
         # 有场景行 → 分数 4/5（>=3）→ reason 引真实 scene_id（契约镜像）
@@ -450,25 +430,24 @@ def test_mock_scorer_output_full_coverage():
 
 
 def test_mock_scorer_output_deterministic():
-    from tagplatform.capabilities.llm.mock import _scorer_output
-    prompt = _build_relevance_prompt_for_test([("101", "happy"), ("102", "sad")])
-    assert _scorer_output(prompt, "run-x") == _scorer_output(prompt, "run-x")
+    messages = _relevance_messages([("101", "happy"), ("102", "sad")])
+    assert (json.loads(MockLLMClient().complete(messages, "run-x").content)
+            == json.loads(MockLLMClient().complete(messages, "run-x").content))
 
 
 def test_mock_scorer_output_hash_keys_pinned():
     """分数哈希键钉住（接口契约）：relevance `scorer_rel|{run}|{tag}`、
-    证据腿 `scorer_evi|{leg}|{run}|{tag}`——腿判别经 goal 文案的
-    modality_name（场景描述/台词/视觉三词表）。"""
-    from tagplatform.capabilities.llm.mock import _score_five_point, _scorer_output
+    证据腿 `scorer_evi|{leg}|{run}|{tag}`——腿判别经 system 角色段
+    「仅根据…」子句的模态词（场景描述/关键帧/台词）。"""
     tags = [("101", "happy"), ("102", "sad")]
-    rel = _scorer_output(_build_relevance_prompt_for_test(tags), "run-x")
+    rel = json.loads(MockLLMClient().complete(
+        _relevance_messages(tags), "run-x").content)
     assert {e["tag_id"]: e["score"] for e in rel["tags"]} == {
         tag_id: _score_five_point(f"scorer_rel|run-x|{tag_id}")
         for tag_id, _ in tags}
-    for modality_name, leg in (("场景描述", "desc"), ("场景台词", "dialogue"),
-                               ("场景视觉", "visual")):
-        evi = _scorer_output(
-            _build_evidence_prompt_for_test(tags, modality_name), "run-x")
+    for leg in ("desc", "dialogue", "visual"):
+        evi = json.loads(MockLLMClient().complete(
+            _evidence_messages(tags, leg), "run-x").content)
         assert {e["tag_id"]: e["score"] for e in evi["tags"]} == {
             tag_id: _score_five_point(f"scorer_evi|{leg}|run-x|{tag_id}")
             for tag_id, _ in tags}, leg
@@ -478,14 +457,9 @@ def test_mock_scorer_output_no_scene_clamped_low():
     """无场景行（title-only 材料）：score 钳低 <=2（score>=3 须引
     scene_id 的契约镜像——Task 6 以 require_scene_ref=True 解析，mock
     不合规会被自己的输出反噬），reason 省略场景引用括号。"""
-    from tagplatform.capabilities.llm.mock import _scorer_output
-    from tagplatform.capabilities.prompts.templates import (
-        SCORER_GOAL_RELEVANCE_CONTENT, SCORER_STAND_RELEVANCE)
-    prompt = _build_v5_prompt(
-        SCORER_GOAL_RELEVANCE_CONTENT, SCORER_STAND_RELEVANCE,
-        [("101", "happy"), ("102", "sad")],
-        "《示例电影》\n摘要：title-only 资产，无场景行")
-    out = _scorer_output(prompt, "run-y")
+    messages = _relevance_messages([("101", "happy"), ("102", "sad")],
+                                   material=_NO_SCENE_MATERIAL)
+    out = json.loads(MockLLMClient().complete(messages, "run-y").content)
     assert {e["tag_id"] for e in out["tags"]} == {"101", "102"}  # 全量照打
     for e in out["tags"]:
         assert e["score"] <= 2
@@ -493,58 +467,42 @@ def test_mock_scorer_output_no_scene_clamped_low():
 
 
 def test_mock_scorer_output_empty_candidates():
-    from tagplatform.capabilities.llm.mock import _scorer_output
-    from tagplatform.capabilities.prompts.templates import (
-        SCORER_GOAL_RELEVANCE_CONTENT, SCORER_STAND_RELEVANCE)
-    prompt = _build_v5_prompt(SCORER_GOAL_RELEVANCE_CONTENT,
-                              SCORER_STAND_RELEVANCE, [], _V5_MATERIAL)
-    assert _scorer_output(prompt, "run-x") == {"tags": []}
+    messages = _relevance_messages([], material=_NO_SCENE_MATERIAL)
+    assert json.loads(MockLLMClient().complete(messages, "run-x").content) \
+        == {"tags": []}
 
 
 def test_mock_scorer_output_passes_unified_parse():
-    """mock 输出过 parse_unified_output 尺子——Task 6 组装+解析闭环的
+    """mock 输出过 parse_unified_output 尺子——组装+解析闭环的
     前置保证；无场景档 score<=2 同样合法。"""
-    import json
-
-    from tagplatform.capabilities.llm.mock import _scorer_output
-    from tagplatform.capabilities.prompts.templates import (
-        SCORER_GOAL_RELEVANCE_CONTENT, SCORER_STAND_RELEVANCE)
     tags = [("101", "happy"), ("102", "sad")]
-    prompts = (_build_relevance_prompt_for_test(tags),
-               _build_evidence_prompt_for_test(tags, "场景描述"),
-               _build_v5_prompt(
-                   SCORER_GOAL_RELEVANCE_CONTENT, SCORER_STAND_RELEVANCE,
-                   tags, "《示例电影》\n摘要：title-only 资产，无场景行"))
-    for prompt in prompts:
-        out = _scorer_output(prompt, "run-x")
+    messages_list = (_relevance_messages(tags),
+                     _evidence_messages(tags, "desc"),
+                     _relevance_messages(tags, material=_NO_SCENE_MATERIAL))
+    for messages in messages_list:
+        out = json.loads(MockLLMClient().complete(messages, "run-x").content)
         parsed = parse_unified_output(json.dumps(out, ensure_ascii=False),
                                       [tag_id for tag_id, _ in tags])
         assert {e["tag_id"] for e in parsed} == {"101", "102"}
 
 
-def test_mock_dispatch_routes_v5_before_closed():
-    """complete 分发：五段式 prompt 走 v5 平契约——「# 标签列表」节内的
-    多目录候选块含 `## 候选标签` 节头（v4 模式 A 的旧标志串），双锚判别
-    不受其干扰（模式 A 已退役，此处钉 v5 双锚对该形态照常路由）。"""
-    import json
-
-    from tagplatform.capabilities.llm.mock import MockLLMClient
-    prompt = _build_relevance_prompt_for_test([("101", "happy")])
+def test_mock_dispatch_routes_scorer_messages():
+    """complete 分发：system/user 两消息评分腿请求走平契约——stand 锚取
+    system 评分标准段节头「评分标准（1-5）：」（_extract_text 已拼
+    system+user），候选块含 `## 候选标签` 节头（v4 模式 A 的旧标志串）
+    不干扰双锚判别。"""
     resp = MockLLMClient().complete(
-        [{"role": "user", "content": prompt}], "run-x")
+        _relevance_messages([("101", "happy")]), "run-x")
     items = json.loads(resp.content)["tags"]
     assert items and set(items[0]) == {"tag_id", "score", "reason"}
 
 
 def test_mock_v4_prompt_no_longer_served():
-    """v4 形态 prompt（无「# 评分标准」节头）不再被分流：模式 A 已随
+    """v4 形态 prompt（无评分腿双锚节头）不再被分流：模式 A 已随
     Phase 5 legacy 臂退役（2026-12-16）——v4 模板常量已删（Task 3），
     此处以同构假体（导语 + 「## 影视内容」节 + 拼接的「## 候选标签」
-    块、无 v5 五段式节头）钉 v4 形态落默认空输出 {"tags": []}（真实
+    块、无评分腿双锚）钉 v4 形态落默认空输出 {"tags": []}（真实
     链路不再产生该形态的生成 prompt，此为退役锚）。"""
-    import json
-
-    from tagplatform.capabilities.llm.mock import MockLLMClient
     from tagplatform.services.generation.closed.tag_block import (
         splice_candidate_block)
     prompt = splice_candidate_block(
@@ -553,6 +511,27 @@ def test_mock_v4_prompt_no_longer_served():
     resp = MockLLMClient().complete(
         [{"role": "user", "content": prompt}], "run-v4")
     assert json.loads(resp.content) == {"tags": []}
+
+
+def test_mock_parses_both_scene_formats():
+    """场景行双格式解析（材料渲染方案 Task 5）：旧 `- sid [start-end] desc`
+    行（legacy relevance_material/Cver 材料）与新 `- scene_id：sid` 行
+    （materials.py 场景块首行）混排——两类都出，互斥不重复计数。"""
+    text = "\n".join([
+        "影片标题：《示例电影》",
+        "剧情梗概：摘要",
+        "- scene_001 [1000-2000] 旧格式场景行",
+        "- scene_id：scene_002",
+        "- scene_id：scene_003",
+    ])
+    by_id = {s["scene_id"]: s for s in _parse_scenes(text)}
+    assert set(by_id) == {"scene_001", "scene_002", "scene_003"}
+    assert by_id["scene_001"] == {"scene_id": "scene_001",
+                                  "start_ms": 1000, "end_ms": 2000,
+                                  "description": "旧格式场景行"}
+    # 新格式行不渲染时间区间 → 记 0（时间由 producer 从内容补齐）
+    assert by_id["scene_002"] == {"scene_id": "scene_002", "start_ms": 0,
+                                  "end_ms": 0, "description": ""}
 
 
 # ---- Task 6: relevance 腿 score_relevance ----
@@ -664,15 +643,11 @@ def test_small_pool_single_batch():  # Review Focus 5
     assert len(_batch_splits(_candidates(3), batch=25)) == 1
 
 
-def test_score_relevance_prompt_contract():
-    """prompt 组装契约（T2 承重约定）：五段式模板五槽注入——goal/stand
-    直取常量；tags 槽 = 本批按 dir 聚合的多目录块（目录名查 spec.library）；
-    input 槽 = relevance_material；format 槽先空参 .format() 反转义（
-    直接代入会把 {{}} 双写花括号漏进最终 prompt）。消息纯文本单条
-    user（relevance 腿无帧，拍板 2/3）。"""
-    from tagplatform.capabilities.prompts.templates import (
-        SCORER_FORMAT_SCENE_REF, SCORER_GOAL_RELEVANCE_CONTENT,
-        SCORER_STAND_RELEVANCE)
+def test_score_relevance_system_user_shape():
+    """消息结构契约（材料渲染方案 Task 5，spec §9.2/§9.4）：[system, user]
+    两消息——system = 角色定位段 + 评分标准段 + 输出要求段（含「输出前
+    自查」v7 药方句哨兵，双写花括号不得漏进 system）；user 以
+    `# 输入数据\\n` 起头、「# 标签列表」在材料之后、候选块收尾。"""
     from tagplatform.services.tags.library import Directory, TagLibrary
     stub = _FlakyLLM([_full_body()])
     spec = _spec(library=TagLibrary(
@@ -681,32 +656,42 @@ def test_score_relevance_prompt_contract():
     score_relevance(stub, spec, _candidates(2), _cfg(), None)
     assert len(stub.requests) == 1
     messages = stub.requests[0]
-    assert [m["role"] for m in messages] == ["user"]
-    text = messages[0]["content"]
-    assert isinstance(text, str)  # 纯文本（无帧 parts）
-    assert text.startswith(f"# 目标\n{SCORER_GOAL_RELEVANCE_CONTENT}")
-    assert f"# 评分标准\n{SCORER_STAND_RELEVANCE}" in text
-    assert SCORER_FORMAT_SCENE_REF.format() in text  # format 槽已反转义
-    assert "{{" not in text  # 双写花括号不得漏进最终 prompt
-    assert "目录：情绪-积极" in text and "目录：情绪-消极" in text
-    assert "- tag_id：101 标签名称：标签0" in text
-    assert "- tag_id：102 标签名称：标签1" in text
+    assert [m["role"] for m in messages] == ["system", "user"]
+    system = messages[0]["content"]
+    assert isinstance(system, str)
+    assert "你是影视内容标签评审员" in system  # 角色定位段（内容级 relevance）
+    assert "评分标准（1-5）：" in system  # 评分标准段节头（Task 4 统一口径）
+    assert "输出前自查" in system  # v7 药方句哨兵（输出要求段随常量保留）
+    assert SCORER_FORMAT_SCENE_REF.format() in system  # 空参反转义后全文
+    assert "{{" not in system  # 双写花括号不得漏进最终 system
+    user = messages[1]["content"]
+    assert isinstance(user, str)  # 纯文本（无帧 parts）
+    assert user.startswith("# 输入数据\n")
+    # 材料在前（影片标题/梗概）、候选块在后且收尾
+    assert user.index("# 标签列表") > user.index("剧情梗概：")
+    assert "目录：情绪-积极" in user and "目录：情绪-消极" in user
+    assert "- tag_id：101 标签名称：标签0" in user
+    assert "- tag_id：102 标签名称：标签1" in user
+    assert user.rstrip().endswith("标签别名：别名1")  # 候选块收尾（末候选末行）
 
 
-def test_score_relevance_retry_hint_targeted():
-    """重试 hint 定向化（2026-12-17 加固，676/666 近形 id 混淆两轮全败
-    烧片实锤）：attempt ≥2 的 prompt = 原 prompt + SCORER_RETRY_HINT +
-    定向违规注记——注记含上次违规原文与本批候选 id 序（第 k 元素 ↔
-    第 k 候选映射，hint 仍以 \\n\\n 起头）。"""
-    from tagplatform.capabilities.prompts.templates import SCORER_RETRY_HINT
+def test_retry_appends_to_candidate_block():
+    """重试后缀落点（spec §9.2：retry 拼在 user 末尾候选块之后，system
+    不变）：attempt ≥2（1 基）的 user = 首 user + SCORER_RETRY_HINT +
+    定向违规注记——注记含上次违规原文与本批候选 id 序；候选行数不因
+    注记膨胀（「1.101、2.102」序号文本不构成候选行）。"""
     stub = _FlakyLLM([_drop_one_body(), _full_body()])
     score_relevance(stub, _spec(), _candidates(2), _cfg(), None)
     assert len(stub.requests) == 2
-    text = stub.requests[1][0]["content"]
-    assert text.startswith(
-        stub.requests[0][0]["content"] + SCORER_RETRY_HINT)
-    assert "缺失 tag_id: ['102']" in text  # 上次违规原文进注记
-    assert "1.101、2.102" in text  # 本批候选 id 序
+    first_system, first_user = (stub.requests[0][0]["content"],
+                                stub.requests[0][1]["content"])
+    second_system, second_user = (stub.requests[1][0]["content"],
+                                  stub.requests[1][1]["content"])
+    assert second_system == first_system  # system 不变
+    assert second_user.startswith(first_user + SCORER_RETRY_HINT)
+    assert "缺失 tag_id: ['102']" in second_user  # 上次违规原文进注记
+    assert "1.101、2.102" in second_user  # 本批候选 id 序
+    assert second_user.count("- tag_id：") == 2  # 候选行数 = 候选数
 
 
 def test_score_relevance_retry_hint_on_dup_tag():
@@ -717,7 +702,7 @@ def test_score_relevance_retry_hint_on_dup_tag():
     verdicts = score_relevance(stub, _spec(), _candidates(2), _cfg(), tr)
     assert [v["tag_id"] for v in verdicts] == ["101", "102"]
     assert tr.snapshot()["batches"][0]["parse_retried"]
-    assert "tag_id 重复: '101'" in stub.requests[1][0]["content"]
+    assert "tag_id 重复: '101'" in stub.requests[1][1]["content"]
 
 
 def test_score_relevance_third_attempt_rescues():
@@ -864,56 +849,83 @@ def test_fuse_sevi_excludes_zero_weight_leg():
     assert fuse_sevi({}, {"desc": 0.5, "dialogue": 0.5}) == 0.0
 
 
-def test_dialogue_material_caps_lines_at_three():
-    """T7 ruling ①：台词行数上限 3/场景（镜像 assemble
-    _MAX_DIALOGUE_LINES——与 plot_dialogue 消融臂材料口径一致 + token
-    纪律）；保序取前 3 条。"""
-    content = _content()
-    scene = content.content.scenes[0]
-    scene.dialogues = [*scene.dialogues, *[
-        Dialogue(speaker=f"角色{c}", text=f"追加台词{c}",
-                 start_ms=140000, end_ms=141000) for c in "CDEF"]]
-    spec = GenerationSpec(task_id="t", asset_id="a1", content=content,
-                          policy=GenerationPolicy(), prompt_text="",
-                          run_id="r", library=None, asset_dir=None)
-    mat = dialogue_material(spec)
-    assert mat.count("  台词：") == 3  # 6 条 → 恰 3 行
-    assert "台词：角色A（愤怒）：你为什么要背叛我？" in mat  # 保序取前 3
-    assert "台词：角色B：我没有。" in mat
-    assert "追加台词C" in mat and "追加台词D" not in mat
+def test_score_evidence_leg_materials_and_shape():
+    """证据腿材料与消息形状（材料渲染方案 Task 5）：[system, user] 两消息
+    ——dialogue 腿 user 含台词行、无场景描述行；desc 腿反之；system 角色
+    段按腿换（「仅根据」子句限定本腿模态）、评分标准恒证据版、输出要求
+    恒 REF 全文。"""
+    from tagplatform.services.tags.library import Directory, TagDef, TagLibrary
+    stub = _FlakyLLM([_single_body(), _single_body()])
+    library = TagLibrary(
+        [Directory("d1", "情绪-积极", description="正面情绪标签")],
+        [TagDef("101", "d1", "标签0", description="标签 0 的描述",
+                aliases=("别名0",))])
+    spec = _spec(library=library)
+    score_evidence(stub, spec, [{"tag_id": "101"}], "dialogue", _cfg(), None)
+    score_evidence(stub, spec, [{"tag_id": "101"}], "desc", _cfg(), None)
+    assert len(stub.requests) == 2
+    dlg_system, dlg_user = (stub.requests[0][0]["content"],
+                            stub.requests[0][1]["content"])
+    desc_system, desc_user = (stub.requests[1][0]["content"],
+                              stub.requests[1][1]["content"])
+    for system, user in ((dlg_system, dlg_user), (desc_system, desc_user)):
+        assert "你是影视内容证据评审员" in system
+        assert "评分标准（1-5）：" in system
+        assert SCORER_STAND_EVIDENCE in system  # 证据腿评分标准恒共用
+        assert SCORER_FORMAT_SCENE_REF.format() in system  # 输出要求段
+        assert "{{" not in system  # 双写花括号不得漏进最终 system
+        assert user.startswith("# 输入数据\n")
+        assert "# 标签列表" in user and user.index("# 标签列表") \
+            > user.index("剧情梗概：")  # 材料在前、候选块在后
+        assert "- tag_id：101 标签名称：标签0" in user
+        assert "  标签别名：别名0" in user
+    # 台词腿：材料含台词节、无场景描述行；角色段限定台词模态
+    assert "仅根据全部场景的台词" in dlg_system
+    assert "  台词：" in dlg_user
+    assert "  - 角色A（愤怒）：你为什么要背叛我？" in dlg_user
+    assert "场景描述：" not in dlg_user
+    # desc 腿：材料含场景描述行、无台词行；角色段限定描述模态
+    assert "仅根据全部场景的场景描述" in desc_system
+    assert "场景描述：两名人物在仓库中发生激烈争执" in desc_user
+    assert "台词：" not in desc_user
+    assert dlg_system != desc_system  # 角色段按腿差异化
 
 
-def test_score_evidence_visual_mock_spreads_with_scene_rows(tmp_path):
-    """T7 ruling ②（T5 handoff 落点）：视觉腿 text part = desc_material
-    ——场景行承载 scene_id 引用与 mock 出分；帧消息形状镜像 producer
-    （text part 在前、帧 parts 跟后、同一 user 消息）。"""
+def test_score_evidence_visual_parts_three_segment(tmp_path):
+    """视觉腿三段式 parts（spec §9.2）：user content = [材料 text,
+    *帧 parts, 候选 text]——材料 text part = content_desc_material
+    （场景块承载 scene_id 引用与 mock 出分），候选块置尾（帧尽量进公共
+    前缀）。"""
     llm = _RecordingLLM()
     out = score_evidence(llm, _visual_spec(tmp_path), [{"tag_id": "101"}],
                          "visual", _cfg(), None)
     messages = llm.requests[0]
-    assert [m["role"] for m in messages] == ["user"]
-    parts = messages[0]["content"]
+    assert [m["role"] for m in messages] == ["system", "user"]
+    parts = messages[1]["content"]
     assert isinstance(parts, list)  # 有帧 → 多模态 parts 形状
+    # 段 1：材料 text（新格式材料——场景块含场景描述、无台词）
     assert parts[0]["type"] == "text" and set(parts[0]) == {"type", "text"}
-    text = parts[0]["text"]
-    assert text.startswith("# 目标\n") and "场景视觉" in text
-    # text part = desc_material：场景行在场（mock 出分/模型引用的前提）
-    assert "- scene_001 [120000-180000] 两名人物在仓库中发生激烈争执" in text
-    assert "台词：" not in text  # 不是 dialogue/relevance 材料
+    material_text = parts[0]["text"]
+    assert material_text.startswith("# 输入数据\n")
+    assert "场景描述：两名人物在仓库中发生激烈争执" in material_text
+    assert "台词：" not in material_text  # desc 材料（不是 dialogue/relevance）
+    # 段 2：帧 parts（标签文本 + 图片，双场景各 1 张中帧）
+    assert parts[1]["type"] == "text" and "〔关键帧〕scene_001" in parts[1]["text"]
     imgs = [p for p in parts if p.get("type") == "image_url"]
-    assert len(imgs) == 2  # 双场景各 1 张中帧
-    # mock 出分（场景行驱动）：score>=3 且 reason 引真实 scene_id
+    assert len(imgs) == 2
+    # 段 3（末段）：候选 text——「# 标签列表」候选块收尾
+    assert parts[-1]["type"] == "text"
+    assert parts[-1]["text"].startswith("\n\n# 标签列表\n")
+    assert "- tag_id：101 标签名称：101" in parts[-1]["text"]
+    # mock 出分（新格式场景行驱动）：score>=3 且 reason 引真实 scene_id
     assert out[0]["score"] >= 3 and "scene_0" in out[0]["reason"]
 
 
 def test_score_evidence_prompt_contract_dir_from_library():
-    """prompt 组装契约 + 目录信息解析路径钉住（T7 判决 A 案）：过门判定
-    dict 只有 tag_id——tag_name/描述/别名与目录头全查 spec.library
+    """目录信息解析路径钉住（T7 判决 A 案）：过门判定 dict 只有 tag_id
+    ——tag_name/描述/别名与目录头全查 spec.library
     （tag(tag_id)→TagDef→directory(dir_id)，_group_batch_dirs 的库机制
     同源），Task 8 调用点零额外拼装。"""
-    from tagplatform.capabilities.prompts.templates import (
-        SCORER_FORMAT_SCENE_REF, SCORER_GOAL_EVIDENCE_CONTENT,
-        SCORER_STAND_EVIDENCE)
     from tagplatform.services.tags.library import Directory, TagDef, TagLibrary
     stub = _FlakyLLM([_single_body()])
     library = TagLibrary(
@@ -925,19 +937,15 @@ def test_score_evidence_prompt_contract_dir_from_library():
     score_evidence(stub, spec, [{"tag_id": "101", "score": 4, "reason": "x"}],
                    "dialogue", _cfg(), None)
     messages = stub.requests[0]
-    assert [m["role"] for m in messages] == ["user"]
-    text = messages[0]["content"]
-    assert isinstance(text, str)  # 台词腿纯文本（无帧 parts）
-    goal = SCORER_GOAL_EVIDENCE_CONTENT.format(modality_name="场景台词")
-    assert text.startswith(f"# 目标\n{goal}")
-    assert f"# 评分标准\n{SCORER_STAND_EVIDENCE}" in text
-    assert SCORER_FORMAT_SCENE_REF.format() in text  # format 槽已反转义
-    assert "{{" not in text  # 双写花括号不得漏进最终 prompt
-    assert "目录：情绪-积极" in text and "目录描述：正面情绪标签" in text
-    assert "- tag_id：101 标签名称：标签0" in text
-    assert "  标签别名：别名0" in text
-    # input 槽 = dialogue_material（场景行 + 台词缩进行）
-    assert "  台词：角色A（愤怒）：你为什么要背叛我？" in text
+    assert [m["role"] for m in messages] == ["system", "user"]
+    user = messages[1]["content"]
+    assert isinstance(user, str)  # 台词腿纯文本（无帧 parts）
+    assert "目录：情绪-积极" in user and "目录描述：正面情绪标签" in user
+    assert "- tag_id：101 标签名称：标签0" in user
+    assert "  标签别名：别名0" in user
+    # 材料段 = content_dialogue_material（新格式场景块 + 台词 bullets）
+    assert "  台词：" in user
+    assert "  - 角色A（愤怒）：你为什么要背叛我？" in user
 
 
 def test_score_evidence_unclassified_fallback():
@@ -945,17 +953,17 @@ def test_score_evidence_unclassified_fallback():
     标签名回退 tag_id（候选行不塌——tag_id 行格式是 mock/模型的解析契约）。"""
     stub = _FlakyLLM([_single_body()])
     score_evidence(stub, _spec(), [{"tag_id": "101"}], "desc", _cfg(), None)
-    text = stub.requests[0][0]["content"]
-    assert "目录：未分类" in text
-    assert "目录描述：" not in text
-    assert "- tag_id：101 标签名称：101" in text
+    user = stub.requests[0][1]["content"]
+    assert "目录：未分类" in user
+    assert "目录描述：" not in user
+    assert "- tag_id：101 标签名称：101" in user
 
 
 def test_score_evidence_retry_and_loud_failure():
     """解析重试 3 轮（2026-12-17 加固，score_relevance 同款）+ 传输失败
-    RuntimeError 带腿语境（证据腿语境 = 腿名 + 批序）；attempt ≥2 =
-    原 prompt + SCORER_RETRY_HINT + 定向违规注记（含候选 id 序）。"""
-    from tagplatform.capabilities.prompts.templates import SCORER_RETRY_HINT
+    RuntimeError 带腿语境（证据腿语境 = 腿名 + 批序）；重试后缀拼候选块
+    之后（system 不变）——attempt ≥2（1 基）= 原 user + SCORER_RETRY_HINT
+    + 定向违规注记（含候选 id 序）。"""
     stub = _FlakyLLM([_drop_one_body(), _full_body()])
     tr = ProduceTrace()
     verdicts = score_evidence(stub, _spec(),
@@ -965,10 +973,12 @@ def test_score_evidence_retry_and_loud_failure():
     assert tr.snapshot()["batches"][0]["dir_id"] == "evi_desc"
     assert tr.snapshot()["batches"][0]["parse_retried"]
     assert len(stub.requests) == 2
-    text = stub.requests[1][0]["content"]
-    assert text.startswith(
-        stub.requests[0][0]["content"] + SCORER_RETRY_HINT)
-    assert "缺失 tag_id: ['102']" in text and "1.101、2.102" in text
+    assert (stub.requests[1][0]["content"]
+            == stub.requests[0][0]["content"])  # system 不变
+    first_user = stub.requests[0][1]["content"]
+    second_user = stub.requests[1][1]["content"]
+    assert second_user.startswith(first_user + SCORER_RETRY_HINT)
+    assert "缺失 tag_id: ['102']" in second_user and "1.101、2.102" in second_user
     with pytest.raises(LLMParseError):
         score_evidence(_FlakyLLM([_bad_body(), _bad_body(), _bad_body()]),
                        _spec(), [{"tag_id": "101"}], "desc", _cfg(), None)
@@ -1009,11 +1019,13 @@ def test_score_evidence_empty_tags_no_call():
 
 
 def test_score_evidence_visual_no_frames_pure_text():
-    """无帧视觉腿（asset_dir=None → 空 parts）：消息退化为纯文本字符串
-    （producer 同款条件形状——空帧不进多模态 list）。"""
+    """无帧视觉腿（asset_dir=None → 空 parts）：user content 退化为纯文本
+    字符串（spec §9.2 条件形状——空帧不进多模态 list）。"""
     stub = _FlakyLLM([_single_body()])
     score_evidence(stub, _spec(), [{"tag_id": "101"}], "visual", _cfg(), None)
-    assert isinstance(stub.requests[0][0]["content"], str)
+    messages = stub.requests[0]
+    assert [m["role"] for m in messages] == ["system", "user"]
+    assert isinstance(messages[1]["content"], str)
 
 
 def test_score_evidence_rejects_unknown_leg():
@@ -1045,14 +1057,53 @@ def test_pick_head_mid_tail_matches_producer_copy():
     assert _pick_head_mid_tail(("f0", "f1")) == ["f0", "f1"]
 
 
-def test_evidence_legs_match_mock_modality_vocab():
-    """漂移哨兵：scorer._EVIDENCE_LEGS（腿名 → goal 槽 modality_name
-    词表）与 mock._SCORER_MODALITY_LEGS（token → 腿名，MockLLM 证据腿
-    判别词表）是同源逐字对齐的两份手抄（scorer.py 注释明示「改一处须
-    同步另一处」）——互转后的两 dict 相等为门，改任一份先过本门。
-    """
-    assert dict(_SCORER_MODALITY_LEGS) == {
-        name: leg for leg, name in _EVIDENCE_LEGS.items()}
+def test_scorer_role_constants_match_mock_leg_discrimination():
+    """漂移哨兵（材料渲染方案 Task 5 换锁）：mock 证据腿判别只认 system
+    角色段的「仅根据…」子句——11 条 SCORER_ROLE_* 常量逐条过 mock 判别器
+    `_scorer_leg_of_role`：relevance 三段无「仅根据」→ rel；证据八段
+    「仅根据」子句含对应模态词（场景描述/关键帧/台词）→ 腿名。常量改
+    文案（丢「仅根据」/换模态词）或 mock 判别词表漂移先过本门。"""
+    expected = {
+        SCORER_ROLE_CONTENT_RELEVANCE: "rel",
+        SCORER_ROLE_CONTENT_EVIDENCE_DESC: "desc",
+        SCORER_ROLE_CONTENT_EVIDENCE_DIALOGUE: "dialogue",
+        SCORER_ROLE_CONTENT_EVIDENCE_VISUAL: "visual",
+        SCORER_ROLE_SCENE_RELEVANCE: "rel",
+        SCORER_ROLE_SCENE_EVIDENCE_DESC: "desc",
+        SCORER_ROLE_SCENE_EVIDENCE_DIALOGUE: "dialogue",
+        SCORER_ROLE_SCENE_EVIDENCE_VISUAL: "visual",
+        SCORER_ROLE_CHARACTER_RELEVANCE: "rel",
+        SCORER_ROLE_CHARACTER_EVIDENCE_DESC: "desc",
+        SCORER_ROLE_CHARACTER_EVIDENCE_DIALOGUE: "dialogue",
+    }
+    assert len(expected) == 11  # 11 腿常量全查（防漏）
+    for role, leg in expected.items():
+        assert _scorer_leg_of_role(role) == leg, leg
+        if leg == "rel":
+            assert "仅根据" not in role
+        else:
+            assert "仅根据" in role
+
+
+def test_mock_scorer_legs_end_to_end():
+    """mock 端到端（MockLLMClient 走 score_* 全链路）：relevance 腿哈希键
+    `scorer_rel|{run}|{tag}`、三证据腿哈希键 `scorer_evi|{leg}|{run}|{tag}`
+    各自生效（腿判别正确——mock 按 system 角色段子句分流）；reason 引用
+    materials.py 新格式场景行（`- scene_id：` 块）解析出的真实 scene_id。"""
+    tags = ["101", "102"]
+    verdicts = score_relevance(_mock_llm(), _spec(), _candidates(2),
+                               _cfg(), None)
+    assert {v["tag_id"]: v["score"] for v in verdicts} == {
+        tag_id: _score_five_point(f"scorer_rel|r|{tag_id}")
+        for tag_id in tags}
+    assert all("（scene_00" in v["reason"] for v in verdicts)
+    for leg in ("desc", "dialogue", "visual"):
+        out = score_evidence(_mock_llm(), _spec(),
+                             [{"tag_id": t} for t in tags], leg, _cfg(), None)
+        assert {e["tag_id"]: e["score"] for e in out} == {
+            tag_id: _score_five_point(f"scorer_evi|{leg}|r|{tag_id}")
+            for tag_id in tags}, leg
+        assert all("（scene_00" in e["reason"] for e in out), leg
 
 
 # ---- CJK 贴邻 scene 引用（2026-12-15 真跑实锤：Qwen 输出 scene_010中…，
@@ -1143,19 +1194,22 @@ def test_score_evidence_legs_invalid_leg_and_empty_tags():
     assert stub.requests == []
 
 
-# ---- relevance 腿 prompt 变体（题材类型判据细化，弱模型提升实验 2026-12-29）----
+# ---- relevance 腿 system 变体（题材类型判据细化，弱模型提升实验 2026-12-29）----
 
-def test_score_relevance_genre_refine_prompt():
-    """relevance_prompt=genre：stand 槽 = 基准评分标准 + 题材类型附加细则
-    （题材不互斥、明确成立即 4）；缺省 → 基准原文、无细则。"""
-    from tagplatform.capabilities.prompts.templates import (
-        SCORER_STAND_GENRE_REFINE, SCORER_STAND_RELEVANCE)
+def test_genre_refine_in_system():
+    """relevance_prompt=genre：system 评分标准段后追加题材类型附加细则
+    （题材不互斥、明确成立即 4——细则进 system、位于评分标准与输出要求
+    之间）；缺省 → 无细则。"""
     stub = _FlakyLLM([_full_body()])
     score_relevance(stub, _spec(), _candidates(2),
                     ClosedRunConfig(relevance_prompt="genre"), None)
-    text = stub.requests[0][0]["content"]
-    assert f"# 评分标准\n{SCORER_STAND_RELEVANCE}" in text
-    assert SCORER_STAND_GENRE_REFINE in text
+    system = stub.requests[0][0]["content"]
+    assert SCORER_STAND_RELEVANCE in system
+    assert SCORER_STAND_GENRE_REFINE in system
+    # 段序：评分标准 < 题材细则 < 输出要求（"\n\n" 连接的三/四段）
+    assert (system.index(SCORER_STAND_RELEVANCE)
+            < system.index(SCORER_STAND_GENRE_REFINE)
+            < system.index(SCORER_FORMAT_SCENE_REF.format()))
     stub2 = _FlakyLLM([_full_body()])
     score_relevance(stub2, _spec(), _candidates(2), _cfg(), None)
     assert "题材标签不互斥" not in stub2.requests[0][0]["content"]

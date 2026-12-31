@@ -22,8 +22,10 @@ SCORER_* 模板文本不得出现字面花括号——format 渲染是 str.forma
 # 2026-12-14-closed-scorer-refactor-design.md §3/§4.3，拍板 2026-12-15）：
 # 相关性与证据充分性两类 scorer 共用五段式模板，SCORER_TEMPLATE_TEXT
 # 五槽（{goal}/{stand}/{tags}/{input}/{format}）注入差异化内容，文案逐字
-# 取自 spec；段头「# 评分标准」「# 标签列表」是 MockLLM 判别 v5 prompt 的
-# 互斥锚（v4 模板无此节头），改文案不得动五节头。Phase 1+2 只落内容级
+# 取自 spec；材料渲染方案 Task 5 起 scorer 消息结构已切 system/user——
+# MockLLM 判别锚改走 system 评分标准段节头「评分标准（1-5）：」+
+# user「# 标签列表」（mock.py 注释），五段式仅过渡期存量（退役删除在
+# Task 6，本任务只加不删）。Phase 1+2 只落内容级
 # 文案（SCORER_GOAL_EVIDENCE_CONTENT 的 {modality_name} 是合法占位符，
 # 由证据腿名注入——{content} 先例）；场景级 goal/format（spec §3.1/§3.5
 # 场景级版）Phase 3 再加（YAGNI）。SCORER_FORMAT_SCENE_REF 是「内容级+
