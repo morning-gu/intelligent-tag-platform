@@ -33,7 +33,7 @@ Transport = Callable[[str, list[dict], float, dict | None, dict | None, int | No
 
 
 class LLMCallTimeout(RuntimeError):
-    """LLM 流式响应超过单次请求总时限（滴流形态的兜底防线）。"""
+    """LLM 流式响应超过单次请求总时限。"""
 
 
 def _interruptible_sleep(seconds: float) -> None:
@@ -88,8 +88,8 @@ def _drain_stream(stream, call_timeout: float, model: str,
     总时限检查兜底；假死（迭代线程卡死在底层 recv，chunk 永不到达，检查
     代码无机会执行——2026-12-14 ec86 事故：worker 线程悬挂 1h+，cancel
     与 complete 重试全部失效）由 watchdog 线程兜底——到总时限点对底层
-    socket 执行 shutdown，把卡死的 recv 强制变成 OSError，走传输异常统一
-    退避重试。run 级取消通过 CancellationSignal 注册硬关闭回调；正常
+    socket 执行 shutdown，断流异常和提前 EOF 均按总超时处理。
+    run 级取消通过 CancellationSignal 注册硬关闭回调；正常
     完成时 watchdog 静默退出，close 幂等无害，收口统一。
     """
     started = perf_counter()
@@ -137,8 +137,14 @@ def _drain_stream(stream, call_timeout: float, model: str,
         _hard_close(stream)
         raise asyncio.CancelledError()
 
-    watchdog = threading.Timer(deadline - perf_counter(), _hard_close,
-                                args=(stream,))
+    expired = threading.Event()
+
+    def _expire():
+        # 先标记再断流，SDK 可能抛连接异常，也可能直接结束迭代。
+        expired.set()
+        _hard_close(stream)
+
+    watchdog = threading.Timer(deadline - perf_counter(), _expire)
     watchdog.daemon = True
     watchdog.start()
     cancel_context = (cancellation.on_cancel(lambda: _hard_close(stream))
@@ -147,7 +153,7 @@ def _drain_stream(stream, call_timeout: float, model: str,
         with cancel_context:
             for chunk in stream:
                 check_cancelled()
-                if perf_counter() > deadline:
+                if expired.is_set() or perf_counter() > deadline:
                     raise LLMCallTimeout(
                         f"LLM 流式响应超过 {call_timeout:.0f}s 总时限（滴流疑似"
                         "端点假死，掐断重试）")
@@ -166,9 +172,15 @@ def _drain_stream(stream, call_timeout: float, model: str,
                 if d.get("usage"):
                     usage = d["usage"]
             check_cancelled()
+            if cancellation is not None and cancellation.is_set():
+                raise asyncio.CancelledError()
+            if expired.is_set() or perf_counter() > deadline:
+                raise LLMCallTimeout(f"LLM 流式响应超过 {call_timeout:.0f}s 总时限")
     except Exception as exc:
         if cancellation is not None and cancellation.is_set():
             raise asyncio.CancelledError() from exc
+        if expired.is_set() and not isinstance(exc, LLMCallTimeout):
+            raise LLMCallTimeout(f"LLM 流式响应超过 {call_timeout:.0f}s 总时限") from exc
         raise
     finally:
         watchdog.cancel()

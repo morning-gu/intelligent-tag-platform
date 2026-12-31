@@ -3,7 +3,7 @@
 // tagplatform/api/routers/dataset.py + schemas/content.py 的 ContentJSON 一致）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from './client'
-import { getAsset, getDatasetRoot, listAssets, setDatasetRoot } from './dataset'
+import { getAsset, getDatasetRoot, listAssets, sceneKeyframeUrl, setDatasetRoot } from './dataset'
 
 vi.mock('./client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./client')>()
@@ -21,6 +21,12 @@ afterEach(() => {
 })
 
 describe('dataset 浏览端点契约', () => {
+  it('sceneKeyframeUrl builds the dataset endpoint', () => {
+    expect(sceneKeyframeUrl('tt000006', 'scene_001')).toBe(
+      '/api/v1/dataset/assets/tt000006/scenes/scene_001/keyframe',
+    )
+  })
+
   it('getDatasetRoot：GET /api/v1/dataset/root（当前生效根与是否默认）', async () => {
     const info = { root: '/data/MovieTags', is_default: true }
     mockedApiFetch.mockResolvedValue(info as never)

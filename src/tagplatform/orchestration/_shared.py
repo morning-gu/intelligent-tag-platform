@@ -1,7 +1,7 @@
-"""编排层跨域公共装配（_shared）：pre_asset_tag 行输出三件套与共享 DTO。
+"""编排层跨域公共装配（_shared）：pre_asset_tag 行输出装配与共享 DTO。
 
-四层重构 Task 11 收编：原散落在 api/routers/generation.py（行输出三件套
-`_result_out`/`_tag_info`/`_parse_evidence` 与 `AssetTagOut`/`EvidenceOut`/
+四层重构 Task 11 收编：原散落在 api/routers/generation.py（行输出装配
+`_result_out`/`_tag_info` 与 `AssetTagOut`/`EvidenceOut`/
 `GenerationResultOut`）与 api/routers/tags.py（导入结果摘要 `ImportSummary`
 及导出归档 `_build_export_archive`）的跨 router 私有导入（review.py:40、
 imports.py:27 的寄生 import）在此归位——编排层同层互不 import（红线），
@@ -11,7 +11,7 @@ imports.py:27 的寄生 import）在此归位——编排层同层互不 import�
 内容四组：
 - 时间戳序列化类型 `UtcDatetime`（原 api/schemas.py，响应模型随编排层
   下沉后定义随之迁移——编排层不得反向 import api）；
-- pre_asset_tag 行输出三件套 + 三个行模型（生成任务详情 results、审核
+- pre_asset_tag 行输出装配 + 三个行模型（生成任务详情 results、审核
   返回行、资产正式挂载视图共用同一套行装配）；
 - 标签导入结果摘要三模型 + 导出归档构建器（/tags/export 用；导入批次
   导出已随任务端点在 Task 9 下线）；
@@ -21,7 +21,6 @@ imports.py:27 的寄生 import）在此归位——编排层同层互不 import�
 """
 
 import io
-import json
 import zipfile
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -29,12 +28,13 @@ from typing import Annotated
 
 import openpyxl
 from fastapi import HTTPException
-from pydantic import BaseModel, WrapSerializer, ValidationError
+from pydantic import BaseModel, WrapSerializer
 from sqlalchemy.orm import Session
 
 from tagplatform.capabilities.storage.models import PreAssetTag, TagCatalog, TagDefine
 from tagplatform.capabilities.storage.repositories import SqlTagLibraryRepository
 from tagplatform.services.generation.provenance import CandidateProvenance, is_derived_meme_row
+from tagplatform.services.generation.review_detail import parse_review_detail
 from tagplatform.services.tags.governance import GovernanceResult, TagImportFileError, parse_upload
 from tagplatform.services.tags.library import TagLibrary, try_load_library
 
@@ -130,24 +130,6 @@ class AssetTagOut(CandidateProvenance):
     created_at: UtcDatetime | None = None
 
 
-def _parse_evidence(raw: str | None) -> list[EvidenceOut]:
-    """evidence_json → 证据列表；空/损坏 JSON/条目 shape 非法（缺必填字段
-    或类型不符 → ValidationError）一律按空列表兜底（终审 deferred 落地：
-    审核列表与任务详情两条消费路径对坏证据均不再 500）。"""
-    if not raw:
-        return []
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        return []
-    if not isinstance(data, list):
-        return []
-    try:
-        return [EvidenceOut(**item) for item in data if isinstance(item, dict)]
-    except ValidationError:
-        return []
-
-
 def _tag_info(rows: list[PreAssetTag],
               library: TagLibrary | None = None) -> dict[str, dict]:
     """行内 tag_id → 目录信息（名称/类型/目录），读 `tag_catalog`/`tag_define`
@@ -236,7 +218,10 @@ def _result_out(row: PreAssetTag, info: dict[str, dict],
         dir_id=dir_id,
         dir_name=dir_name,
         dir_path=dir_path,
-        evidence=_parse_evidence(row.evidence_json),
+        evidence=[
+            EvidenceOut(**item.model_dump())
+            for item in parse_review_detail(row.detail_json).evidence
+        ],
         **CandidateProvenance.from_storage(row.candidate_provenance_json).model_dump(),
     )
 

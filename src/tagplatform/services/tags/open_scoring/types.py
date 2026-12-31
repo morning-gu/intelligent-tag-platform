@@ -32,7 +32,6 @@ class JudgeVerdict:
     value_reasons: dict[str, str]
     value: float | None  # 按质量口径加权聚合后的 1.00–5.00 分
     evidence_scene_ids: tuple[str, ...]  # 结构化引用与理由正则提取结果合并后的有效场景
-    confidence: float  # [0.0, 1.0]
     score_pass: bool | None  # True=过线 / False=未过线 / None=无法判断
     score_reason: str  # 程序判定原因
 

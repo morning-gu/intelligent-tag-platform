@@ -27,8 +27,7 @@
 
 from __future__ import annotations
 
-import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from sqlalchemy import delete
@@ -37,6 +36,7 @@ from sqlalchemy.orm import Session
 from tagplatform.capabilities.storage.models import AssetTag, PreAssetTag
 from tagplatform.services.generation.base import ProducedTag
 from tagplatform.services.generation.provenance import CandidateProvenance
+from tagplatform.services.generation.review_detail import build_review_detail
 
 # 人工已定稿状态：重跑一律跳过（不覆盖、不复活）
 FINALIZED_STATUSES = ("approved", "rejected")
@@ -103,9 +103,8 @@ def _mount_asset_tag(session: Session, *, asset_id: str, target_type: str,
     return True
 
 
-def _evidence_json(tag: ProducedTag) -> str:
-    """Evidence 列表 → JSON 数组字符串（中文不转义）。"""
-    return json.dumps([asdict(e) for e in tag.evidence], ensure_ascii=False)
+def _detail_json(tag: ProducedTag) -> str:
+    return build_review_detail(tag).model_dump_json(exclude_none=True)
 
 
 def _existing(session: Session, asset_id: str, target_type: str, target_id: str,
@@ -245,7 +244,7 @@ def persist_tags(
             origin=origin,
             relevance_score=tag.relevance_score,
             confidence=tag.confidence,
-            evidence_json=_evidence_json(tag),
+            detail_json=_detail_json(tag),
             candidate_provenance_json=provenance.model_dump_json() if provenance.candidate_sources else None,
             review_status=status,
             reviewer_id=SYSTEM_REVIEWER if status == "approved" else None,

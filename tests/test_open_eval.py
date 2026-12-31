@@ -418,7 +418,6 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
                         presentation=dict(score=4, reason="有效"),
                         search=dict(score=4, reason="有效"),
                         recommendation=dict(score=4, reason="有效"),
-                        confidence=0.9,
                     )
                     for bid in nums
                 ]
@@ -428,7 +427,6 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
                 dict(
                     id=int(bid),
                     relevance=dict(score=5, reason="仅在s2中出现"),
-                    confidence=0.9,
                 )
                 for bid, _, _ in entries
             ]

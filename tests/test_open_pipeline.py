@@ -151,6 +151,39 @@ def test_noise_does_not_count_toward_cluster_or_hide_membership():
     assert dropped[1]["noise_samples"] == 3 and dropped[1]["why"] == "未归入有效簇"
 
 
+def test_mount_quota_orders_by_value_semantics_relevance_then_similarity(content_fixture):
+    spec = make_spec(content_fixture, quota=4)
+    scores = [
+        # 候选、价值、语义准确性、内容相关性、库相似度
+        ("相似度高", 4.5, 4, 4, 0.3),
+        ("相似度低", 4.5, 4, 4, 0.1),
+        ("相关性高", 4.5, 4, 5, 0.4),
+        ("语义高", 4.5, 5, 4, 0.5),
+        ("价值高", 5.0, 4, 4, 0.6),
+    ]
+    common = []
+    verdicts = {}
+    matches = {}
+    for key, value, semantics, relevance, similarity in scores:
+        common.append(candidate(key, key, "stage2"))
+        verdicts[key] = SimpleNamespace(
+            value=value, semantics=semantics, relevance=relevance,
+            evidence_scene_ids=("second",), relevance_reason="取证",
+            semantics_reason="语义依据",
+            value_scores={},
+            value_reasons={},
+            score_pass=True,
+            score_reason="达标",
+        )
+        matches[key] = AlignmentResult("new", similarity)
+    audit = PipelineAudit("asset", "task", "m", "j", library=dict(size=1, truncated=[]))
+
+    output = mount(spec, common, [], verdicts, matches, audit)
+
+    assert [tag.tag_name for tag in output] == ["价值高", "语义高", "相关性高", "相似度低"]
+    assert audit.library["truncated"] == ["相似度高"]
+
+
 def test_replacement_and_limits(content_fixture):
     spec = make_spec(content_fixture, quota=1)
     common = [
@@ -169,9 +202,14 @@ def test_replacement_and_limits(content_fixture):
         r.candidate_id: SimpleNamespace(
             value=5 - i * 0.1,
             relevance=5,
-            evidence_scene_ids=("second", spec.content.content.scenes[0].scene_id),
-            confidence=0.9,
             relevance_reason="取证",
+            semantics=5,
+            semantics_reason="语义",
+            value_scores={},
+            value_reasons={},
+            score_pass=True,
+            score_reason="通过",
+            evidence_scene_ids=("second", spec.content.content.scenes[0].scene_id),
         )
         for i, r in enumerate(rows)
     }
@@ -191,6 +229,32 @@ def test_replacement_and_limits(content_fixture):
     assert audit.library["truncated"] == ["c"]
     assert audit.dropped[-1]["kept"] == "a"
     assert audit.dropped[0]["kept_tag"] == "片名梗"
+
+
+def test_open_mount_passes_review_projection_to_produced_tag(content_fixture):
+    spec = make_spec(content_fixture)
+    common = [candidate("a", "新词", "stage1")]
+    verdict = SimpleNamespace(
+        relevance=4,
+        relevance_reason="相关",
+        semantics=4,
+        semantics_reason="语义",
+        value=3.8,
+        value_scores={"presentation": 4, "search": 4},
+        value_reasons={"presentation": "呈现", "search": "搜索"},
+        score_pass=True,
+        score_reason="达标",
+        evidence_scene_ids=("scene_001",),
+    )
+    audit = PipelineAudit("a", "t", "m", "j", library=dict(size=0, truncated=[]))
+    tag, = mount(spec, common, [], {"a": verdict}, {"a": AlignmentResult("new", 0)}, audit)
+    assert tag.content_relevance_score == 4
+    assert tag.content_relevance_reason == "相关"
+    assert tag.semantic_quality_score == 4
+    assert tag.semantic_quality_reason == "语义"
+    assert tag.tag_value_score == 3.8
+    assert tag.quality_passed is True
+    assert tag.quality_decision_reason == "达标"
 
 
 @pytest.mark.parametrize("small", [False, True])
@@ -631,9 +695,14 @@ def test_mount_quotas_per_target_and_multi_scene_same_tag(content_fixture):
         c.candidate_id: SimpleNamespace(
             value=5.0 - i * 0.1,
             relevance=5,
-            evidence_scene_ids=c.scenes,
-            confidence=0.9,
             relevance_reason="依据",
+            semantics=5,
+            semantics_reason="语义",
+            value_scores={},
+            value_reasons={},
+            score_pass=True,
+            score_reason="通过",
+            evidence_scene_ids=c.scenes,
         )
         for i, c in enumerate(common)
     }
@@ -893,7 +962,7 @@ def test_mount_catalog_hits_quota_toggle(content_fixture):
             c.candidate_id, c.tag, 5, "ok", 5, "ok",
             {"presentation": 5, "search": 5, "recommendation": 5},
             {"presentation": "ok", "search": "ok", "recommendation": "ok"},
-            5.0 - idx * 0.1, (sid,), 0.9, True, "pass",
+            5.0 - idx * 0.1, (sid,), True, "pass",
         )
         for idx, c in enumerate(cands)
     }

@@ -26,6 +26,17 @@ export interface DatasetAsset {
   scene_count?: number
 }
 
+/** 场景对白行（content.scenes[].dialogues，供场景详情展示）。 */
+export interface DatasetDialogue {
+  dialogue_id?: string | null
+  speaker: string
+  speaker_id?: string | null
+  speaker_name?: string | null
+  text: string
+  start_ms: number
+  end_ms: number
+}
+
 /** 场景展示子集（getAsset 拍平后的消费形态：time_range → start_ms/end_ms）。
  * SceneTimeline 消费 scene_id/start_ms/end_ms/description，其余键供详情
  * 面板表格列取用。 */
@@ -41,6 +52,8 @@ export interface DatasetScene {
   emotions?: string[]
   /** 本场景出场角色（对应 content.characters[].character_id）。 */
   character_ids?: string[]
+  /** 本场景对白（speaker 为主展示字段，speaker_name 为上游冗余字段）。 */
+  dialogues?: DatasetDialogue[]
 }
 
 /** 角色表行（content.characters[]：标签生成的人物线索）。 */
@@ -90,6 +103,7 @@ interface ContentSceneWire {
   virtual_time?: string | null
   emotions?: string[]
   character_ids?: string[]
+  dialogues?: DatasetDialogue[]
 }
 
 /** 单资产 ContentJSON 的线上形态（场景行带嵌套 time_range）。 */
@@ -164,4 +178,9 @@ export function listAssets(): Promise<DatasetAsset[]> {
  * 未知资产/无 content.json/坏 JSON → 404（经 ApiError 抛出）。 */
 export function getAsset(assetId: string): Promise<DatasetContent> {
   return apiFetch<DatasetContentWire>(`/api/v1/dataset/assets/${assetId}`).then(mapContent)
+}
+
+/** 场景关键帧图片地址（预览/详情面板直接作为 <img src> 使用）。 */
+export function sceneKeyframeUrl(assetId: string, sceneId: string): string {
+  return `/api/v1/dataset/assets/${encodeURIComponent(assetId)}/scenes/${encodeURIComponent(sceneId)}/keyframe`
 }

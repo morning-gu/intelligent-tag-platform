@@ -21,6 +21,7 @@ import Layout, { type AuthedOutlet } from './pages/Layout'
 import Login from './pages/Login'
 import ModelConfig from './pages/config/ModelConfig'
 import OpenEval from './pages/open-eval/OpenEval'
+import ContentReviewWorkspace from './pages/review/ContentReviewWorkspace'
 import ReviewCenter from './pages/review/ReviewCenter'
 import TagManagement from './pages/tag-management/TagManagement'
 import WebSearchEval from './pages/websearch-eval/WebSearchEval'
@@ -76,6 +77,7 @@ export default function App() {
         <Route element={<Layout />}>
           <Route index element={<Dashboard />} />
           <Route path="review" element={<ReviewCenter />} />
+          <Route path="review/assets/:assetId" element={<ContentReviewWorkspace />} />
           <Route path="assets" element={<AssetList />} />
           <Route path="assets/:assetId" element={<AssetDetail />} />
           <Route path="tasks" element={<GenerationTasks />} />
