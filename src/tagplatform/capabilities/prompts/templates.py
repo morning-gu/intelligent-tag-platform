@@ -2,10 +2,14 @@
 
 closed 生成模板（CLOSED_TEMPLATE_TEXT / CLOSED_TEMPLATE_NO_FRAME_TEXT
 与双 retry hint）已随 Phase 5 legacy 臂退役删除（2026-12-16）——closed
-生产器 builds_prompt=True，v5 评分腿在 services/generation/closed/
-scorer.py 内经 SCORER_TEMPLATE_TEXT 五槽自拼 prompt，本模块现余
-SCORER_* 模板族、DIRECT_* 直选对照臂模板族、CLOSED_VERIFICATION_PROMPT
-与组装说明常量。改文案 = 改常量 + 全量回归 + commit，git 历史即版本史。
+生产器 builds_prompt=True，评分腿 prompt 在 services/generation/closed/
+scorer.py 内自拼。材料渲染方案（2026-12-31）Task 4 已加各腿 system
+常量族——SCORER_ROLE_* 角色定位段 11 条 + SCORER_STAND_RELEVANCE_SCENE/
+CHARACTER 视角化评分标准（spec §9.4 逐字），system/user 消息结构切换
+由 Task 5 接线；v5 五段式（SCORER_TEMPLATE_TEXT 五槽）退役在 Task 6
+完成删除，过渡期两套并存（本任务只加不删）。本模块现余 SCORER_* 模板
+族、DIRECT_* 直选对照臂模板族、CLOSED_VERIFICATION_PROMPT 与组装说明
+常量。改文案 = 改常量 + 全量回归 + commit，git 历史即版本史。
 
 SCORER_* 模板文本不得出现字面花括号——format 渲染是 str.format 语义，
 字面花括号（JSON 示例等）请双写 {{ }} 转义（SCORER_FORMAT_SCENE_REF
@@ -91,9 +95,11 @@ SCORER_GOAL_EVIDENCE_CONTENT = (
     "充分程度。"
 )
 
-# 内容相关性评分标准（spec §3.2 逐字）。
+# 内容相关性评分标准（bullets = spec §3.2 逐字；节头 2026-12-31 统一为
+# 「评分标准（1-5）：」——材料渲染方案视角化变体同构，v7 药方句红线：
+# 判定 bullets 不动）。
 SCORER_STAND_RELEVANCE = "\n".join([
-    "内容相关性评分标准（1-5）：",
+    "评分标准（1-5）：",
     "- 1 = 标签与内容完全不相关：标签描述的特征在内容中不存在",
     "- 2 = 存在弱关联：内容中有与标签相关的对象或话题，但核心特征缺乏明确依据",
     "- 3 = 部分符合：标签的核心概念有明确依据，但非内容的主要特征",
@@ -115,14 +121,114 @@ SCORER_STAND_GENRE_REFINE = "\n".join([
     "- 仅当该题材只在个别片段零散出现、缺乏贯穿性依据时才判 3 分及以下。",
 ])
 
-# 证据充分性评分标准（spec §3.2 逐字），两条证据腿共用。
+# 证据充分性评分标准（bullets = spec §3.2 逐字；节头 2026-12-31 统一为
+# 「评分标准（1-5）：」，同 SCORER_STAND_RELEVANCE 口径），两条证据腿共用。
 SCORER_STAND_EVIDENCE = "\n".join([
-    "证据充分性评分标准（1-5）：",
+    "评分标准（1-5）：",
     "- 1 = 该模态无支持或反驳该标签的证据",
     "- 2 = 仅有间接或模糊关联，证据不足以支撑判定",
     "- 3 = 有明确证据，但非该模态的主要发现，证据较为局部",
     "- 4 = 该模态有直接且明显的支持证据，能有效支撑标签判定",
     "- 5 = 该模态证据充分且具有区分度，是判定该标签的核心依据",
+])
+
+# —— 各腿 system 角色定位段 + 视角化评分标准（材料渲染方案 Task 4，
+# spec §9.4 逐字转录）：新 system/user 消息结构（Task 5 接线）的 system
+# 三段 = 角色定位段 + 评分标准段 + 输出要求段；候选清单不进 system
+# （user 末尾「# 标签列表」）。角色段是各腿 system prompt 的差异所在；
+# 证据段以「仅根据…，检索支持或反驳候选标签的证据，并评估证据充分
+# 程度。」句式限定本腿模态（末句圈禁跨模态证据）——「仅根据」子句是
+# mock 判别依据。视角化评分标准 = SCORER_STAND_RELEVANCE 的视角词替换
+# （内容→当前场景/目标角色），节头统一「评分标准（1-5）：」，判定
+# bullets 逐字同构。本组文本均无花括号（模板红线）。
+
+# 内容级 relevance 角色段（spec §9.4「内容级 relevance」小节第一段）。
+SCORER_ROLE_CONTENT_RELEVANCE = (
+    "你是影视内容标签评审员。判断候选标签是否适用于整部作品，从全片视角"
+    "评估标签与内容的相关程度。"
+)
+
+SCORER_ROLE_CONTENT_EVIDENCE_DESC = (
+    "你是影视内容证据评审员。仅根据全部场景的场景描述、氛围和地点，"
+    "检索支持或反驳候选标签的证据，并评估证据充分程度。"
+    "不要把台词或关键帧当作本腿证据。"
+)
+
+SCORER_ROLE_CONTENT_EVIDENCE_DIALOGUE = (
+    "你是影视内容证据评审员。仅根据全部场景的台词，检索支持或反驳候选"
+    "标签的证据，并评估证据充分程度。不要把场景描述或关键帧当作本腿"
+    "证据。"
+)
+
+SCORER_ROLE_CONTENT_EVIDENCE_VISUAL = (
+    "你是影视内容证据评审员。仅根据关键帧中的视觉信息，检索支持或反驳"
+    "候选标签的证据，并评估证据充分程度。"
+    "场景文本只用于定位 scene_id 和理解上下文，不能替代关键帧作为视觉"
+    "证据。"
+)
+
+SCORER_ROLE_SCENE_RELEVANCE = (
+    "你是影视场景标签评审员。判断候选标签是否适用于当前场景，基于当前"
+    "场景的内容评估标签与该场景的相关程度。"
+)
+
+SCORER_ROLE_SCENE_EVIDENCE_DESC = (
+    "你是影视场景证据评审员。仅根据当前场景的场景描述、氛围、地点、"
+    "背景音乐和音频事件，检索支持或反驳候选标签的证据，并评估证据充分"
+    "程度。不要把台词或关键帧当作本腿证据。"
+)
+
+SCORER_ROLE_SCENE_EVIDENCE_DIALOGUE = (
+    "你是影视场景证据评审员。仅根据当前场景的台词，检索支持或反驳候选"
+    "标签的证据，并评估证据充分程度。不要把场景描述或关键帧当作本腿"
+    "证据。"
+)
+
+SCORER_ROLE_SCENE_EVIDENCE_VISUAL = (
+    "你是影视场景证据评审员。仅根据当前场景的关键帧，检索支持或反驳"
+    "候选标签的证据，并评估证据充分程度。"
+    "场景文本只用于理解上下文，不能替代关键帧作为视觉证据。"
+)
+
+SCORER_ROLE_CHARACTER_RELEVANCE = (
+    "你是影视角色标签评审员。判断候选标签是否适用于目标角色，基于该"
+    "角色的出场、行为、选择、互动和台词，评估标签与该角色的相关程度。"
+)
+
+SCORER_ROLE_CHARACTER_EVIDENCE_DESC = (
+    "你是影视角色证据评审员。仅根据目标角色出场场景的场景描述、氛围、"
+    "地点和目标角色情绪，检索支持或反驳候选标签的证据，并评估证据充分"
+    "程度。不要把台词或关键帧当作本腿证据。"
+)
+
+SCORER_ROLE_CHARACTER_EVIDENCE_DIALOGUE = (
+    "你是影视角色证据评审员。仅根据目标角色出场场景的全部台词，检索"
+    "支持或反驳候选标签的证据，并评估证据充分程度。台词包括目标角色与"
+    "其他角色的互动，不要只看目标角色自己的发言。"
+)
+
+# 场景级 relevance 评分标准段（spec §9.4「场景级 relevance」小节：节头
+# 统一 + 视角词「内容→当前场景」，bullets 与 SCORER_STAND_RELEVANCE
+# 逐字同构）。场景级各腿输出要求用 SCORER_FORMAT_SCENE_NO_REF（Task 5）。
+SCORER_STAND_RELEVANCE_SCENE = "\n".join([
+    "评分标准（1-5）：",
+    "- 1 = 标签与当前场景完全不相关：标签描述的特征在场景中不存在",
+    "- 2 = 存在弱关联：场景中有与标签相关的对象或话题，但核心特征缺乏明确依据",
+    "- 3 = 部分符合：标签的核心概念有明确依据，但非该场景的主要特征",
+    "- 4 = 高度符合：标签是该场景的主要特征，具有明显的场景支撑",
+    "- 5 = 完全符合：标签是该场景的核心特征，构成场景的主要内容或关键看点",
+])
+
+# 角色级 relevance 评分标准段（spec §9.4「角色级 relevance」小节：节头
+# 统一 + 视角词「内容→目标角色」，bullets 与 SCORER_STAND_RELEVANCE
+# 逐字同构）。
+SCORER_STAND_RELEVANCE_CHARACTER = "\n".join([
+    "评分标准（1-5）：",
+    "- 1 = 标签与目标角色完全不相关：标签描述的特征在角色表现中不存在",
+    "- 2 = 存在弱关联：角色表现中有与标签相关的迹象，但核心特征缺乏明确依据",
+    "- 3 = 部分符合：标签的核心概念有明确依据，但非该角色的主要特征",
+    "- 4 = 高度符合：标签是该角色的主要特征，具有明显的行为或台词支撑",
+    "- 5 = 完全符合：标签是该角色的核心特征，贯穿多处表现并构成人物关键辨识点",
 ])
 
 # 输出要求（spec §3.5 内容级版，含全量打分句——拍板 1）；示例 JSON 的

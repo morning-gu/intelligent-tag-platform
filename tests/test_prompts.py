@@ -6,6 +6,9 @@
 - prompt registry 完备性守门：registry 各组条目与对应常量模块公开 str 常量一致，
   closed 组组装说明（含置信度三环节携带资产标注）按特征串对齐 services/generation
   实际组装行为的守门（v5 口径，Phase 5 Task 3 重写）；
+- closed scorer 模板常量文案钉死：v5 五槽族 + 材料渲染方案各腿 system 常量族
+  （SCORER_ROLE_* 角色段 + SCORER_STAND_RELEVANCE_SCENE/CHARACTER 视角化
+  评分标准，spec §9.4 逐字漂移锁，Task 4）；
 - GET /api/v1/prompts 与 GET /api/v1/prompts/registry 端点契约、mode 过滤与权限。
 """
 
@@ -25,8 +28,21 @@ from tagplatform.capabilities.prompts.templates import (
     SCORER_GOAL_EVIDENCE_CONTENT,
     SCORER_GOAL_RELEVANCE_CONTENT,
     SCORER_RETRY_HINT,
+    SCORER_ROLE_CHARACTER_EVIDENCE_DESC,
+    SCORER_ROLE_CHARACTER_EVIDENCE_DIALOGUE,
+    SCORER_ROLE_CHARACTER_RELEVANCE,
+    SCORER_ROLE_CONTENT_EVIDENCE_DESC,
+    SCORER_ROLE_CONTENT_EVIDENCE_DIALOGUE,
+    SCORER_ROLE_CONTENT_EVIDENCE_VISUAL,
+    SCORER_ROLE_CONTENT_RELEVANCE,
+    SCORER_ROLE_SCENE_EVIDENCE_DESC,
+    SCORER_ROLE_SCENE_EVIDENCE_DIALOGUE,
+    SCORER_ROLE_SCENE_EVIDENCE_VISUAL,
+    SCORER_ROLE_SCENE_RELEVANCE,
     SCORER_STAND_EVIDENCE,
     SCORER_STAND_RELEVANCE,
+    SCORER_STAND_RELEVANCE_CHARACTER,
+    SCORER_STAND_RELEVANCE_SCENE,
     SCORER_TEMPLATE_TEXT,
 )
 
@@ -182,3 +198,91 @@ def test_scorer_v7_prompt_medicine_pins():
     assert "恰好出现" in SCORER_RETRY_HINT
     assert "尚未输出的必须补齐" in SCORER_RETRY_HINT
     assert "scene_010，不是 scene_10" in SCORER_RETRY_HINT
+
+
+# —— scorer 各腿 system 常量族（材料渲染方案 Task 4，spec §9.4 逐字）——
+
+
+def test_scorer_role_constants_are_verbatim():
+    # 11 条角色段逐字锁（spec §9.4）；证据段含「仅根据」子句（mock 判别依据）
+    assert SCORER_ROLE_CONTENT_RELEVANCE == (
+        "你是影视内容标签评审员。判断候选标签是否适用于整部作品，从全片视角"
+        "评估标签与内容的相关程度。")
+    for const in (SCORER_ROLE_CONTENT_EVIDENCE_DESC,
+                  SCORER_ROLE_SCENE_EVIDENCE_DIALOGUE,
+                  SCORER_ROLE_CHARACTER_EVIDENCE_DESC):
+        assert "仅根据" in const and "证据充分程度" in const
+    for const in (SCORER_ROLE_CONTENT_RELEVANCE, SCORER_ROLE_SCENE_RELEVANCE,
+                  SCORER_ROLE_CHARACTER_RELEVANCE):
+        assert "仅根据" not in const
+
+
+def test_scorer_stand_perspective_variants():
+    assert SCORER_STAND_RELEVANCE.startswith("评分标准（1-5）：")   # 节头统一
+    assert SCORER_STAND_EVIDENCE.startswith("评分标准（1-5）：")
+    assert "标签与当前场景完全不相关" in SCORER_STAND_RELEVANCE_SCENE
+    assert "标签与目标角色完全不相关" in SCORER_STAND_RELEVANCE_CHARACTER
+    # v7 药方句红线：bullets 与输出要求常量逐字不动
+    assert "1 = 标签与内容完全不相关" in SCORER_STAND_RELEVANCE
+    assert "1 = 该模态无支持或反驳该标签的证据" in SCORER_STAND_EVIDENCE
+
+
+def test_scorer_role_and_stand_constants_spec_pins():
+    """spec §9.4 全量逐字钉死（11 角色段 + 2 视角化评分标准）——漂移锁：
+    任一字符改动（含标点/空格）即红。"""
+    assert SCORER_ROLE_CONTENT_EVIDENCE_DESC == (
+        "你是影视内容证据评审员。仅根据全部场景的场景描述、氛围和地点，"
+        "检索支持或反驳候选标签的证据，并评估证据充分程度。"
+        "不要把台词或关键帧当作本腿证据。")
+    assert SCORER_ROLE_CONTENT_EVIDENCE_DIALOGUE == (
+        "你是影视内容证据评审员。仅根据全部场景的台词，检索支持或反驳"
+        "候选标签的证据，并评估证据充分程度。"
+        "不要把场景描述或关键帧当作本腿证据。")
+    assert SCORER_ROLE_CONTENT_EVIDENCE_VISUAL == (
+        "你是影视内容证据评审员。仅根据关键帧中的视觉信息，检索支持或"
+        "反驳候选标签的证据，并评估证据充分程度。"
+        "场景文本只用于定位 scene_id 和理解上下文，"
+        "不能替代关键帧作为视觉证据。")
+    assert SCORER_ROLE_SCENE_RELEVANCE == (
+        "你是影视场景标签评审员。判断候选标签是否适用于当前场景，"
+        "基于当前场景的内容评估标签与该场景的相关程度。")
+    assert SCORER_ROLE_SCENE_EVIDENCE_DESC == (
+        "你是影视场景证据评审员。仅根据当前场景的场景描述、氛围、地点、"
+        "背景音乐和音频事件，检索支持或反驳候选标签的证据，"
+        "并评估证据充分程度。不要把台词或关键帧当作本腿证据。")
+    assert SCORER_ROLE_SCENE_EVIDENCE_DIALOGUE == (
+        "你是影视场景证据评审员。仅根据当前场景的台词，检索支持或反驳"
+        "候选标签的证据，并评估证据充分程度。"
+        "不要把场景描述或关键帧当作本腿证据。")
+    assert SCORER_ROLE_SCENE_EVIDENCE_VISUAL == (
+        "你是影视场景证据评审员。仅根据当前场景的关键帧，检索支持或反驳"
+        "候选标签的证据，并评估证据充分程度。"
+        "场景文本只用于理解上下文，不能替代关键帧作为视觉证据。")
+    assert SCORER_ROLE_CHARACTER_RELEVANCE == (
+        "你是影视角色标签评审员。判断候选标签是否适用于目标角色，"
+        "基于该角色的出场、行为、选择、互动和台词，"
+        "评估标签与该角色的相关程度。")
+    assert SCORER_ROLE_CHARACTER_EVIDENCE_DESC == (
+        "你是影视角色证据评审员。仅根据目标角色出场场景的场景描述、氛围、"
+        "地点和目标角色情绪，检索支持或反驳候选标签的证据，"
+        "并评估证据充分程度。不要把台词或关键帧当作本腿证据。")
+    assert SCORER_ROLE_CHARACTER_EVIDENCE_DIALOGUE == (
+        "你是影视角色证据评审员。仅根据目标角色出场场景的全部台词，"
+        "检索支持或反驳候选标签的证据，并评估证据充分程度。"
+        "台词包括目标角色与其他角色的互动，不要只看目标角色自己的发言。")
+    assert SCORER_STAND_RELEVANCE_SCENE == "\n".join([
+        "评分标准（1-5）：",
+        "- 1 = 标签与当前场景完全不相关：标签描述的特征在场景中不存在",
+        "- 2 = 存在弱关联：场景中有与标签相关的对象或话题，但核心特征缺乏明确依据",
+        "- 3 = 部分符合：标签的核心概念有明确依据，但非该场景的主要特征",
+        "- 4 = 高度符合：标签是该场景的主要特征，具有明显的场景支撑",
+        "- 5 = 完全符合：标签是该场景的核心特征，构成场景的主要内容或关键看点",
+    ])
+    assert SCORER_STAND_RELEVANCE_CHARACTER == "\n".join([
+        "评分标准（1-5）：",
+        "- 1 = 标签与目标角色完全不相关：标签描述的特征在角色表现中不存在",
+        "- 2 = 存在弱关联：角色表现中有与标签相关的迹象，但核心特征缺乏明确依据",
+        "- 3 = 部分符合：标签的核心概念有明确依据，但非该角色的主要特征",
+        "- 4 = 高度符合：标签是该角色的主要特征，具有明显的行为或台词支撑",
+        "- 5 = 完全符合：标签是该角色的核心特征，贯穿多处表现并构成人物关键辨识点",
+    ])
