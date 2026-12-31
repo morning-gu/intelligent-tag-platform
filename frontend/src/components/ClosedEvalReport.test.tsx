@@ -227,7 +227,7 @@ function funnelRows(): MovieSummaryRow[] {
     { tt: 'tt1', title: 'A', ok: true, error: null, spearman: 0.1,
       p_at_k: 0.2, r_at_k: 0.3, p_n_at_k: 0.4, r_n_at_k: 0.5,
       ndcg_at_k: 0.6, elapsed_ms: 1, n_produced: 3, n_relevant: 2,
-      funnel },
+      funnel, scene_scope: 'gt' },
   ]
 }
 

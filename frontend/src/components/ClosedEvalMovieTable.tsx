@@ -55,6 +55,15 @@ const OUTCOME_LABELS: Record<string, string> = {
 
 const OUTCOME_VALUES = ['kept', 'unmentioned', 'gate', 'unmountable', 'm_cap'] as const
 
+/** 场景池口径标签（闭环优化 2027-01）：gt=GT 场景过滤（scene 级 run）、
+ * highlight=高光过滤（生产链/content 级 run）、all=无 highlights 回退
+ * 全场景（老数据兼容）；老 run/失败片 → null「暂无」。 */
+const SCENE_SCOPE_LABELS: Record<string, string> = {
+  gt: 'GT 场景',
+  highlight: '高光场景',
+  all: '全场景（无高光）',
+}
+
 const OUTCOME_FILTER_OPTIONS = [
   { value: 'all', label: '全部' },
   ...OUTCOME_VALUES.map((v) => ({ value: v, label: OUTCOME_LABELS[v] })),
@@ -814,6 +823,17 @@ export default function ClosedEvalMovieTable({
         dataIndex: 'ok',
         width: 78,
         render: (ok: boolean) => (ok ? <Tag color="green">成功</Tag> : <Tag color="red">失败</Tag>),
+      },
+      {
+        title: '场景口径',
+        dataIndex: 'scene_scope',
+        width: 96,
+        onHeaderCell: () => ({ className: 'ui-nowrap' }),
+        render: (v: string | null) => {
+          const label = v === null ? NA : SCENE_SCOPE_LABELS[v] ?? v
+          const color = v === 'gt' ? 'geekblue' : v === 'highlight' ? 'gold' : 'default'
+          return <Tag color={color}>{label}</Tag>
+        },
       },
       {
         title: `P@${payload.k}(θ${effectiveTheta1})`,

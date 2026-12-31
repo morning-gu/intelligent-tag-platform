@@ -32,7 +32,7 @@ schema 3 场景报告（scene_report.py，跳过影片级 breakdown）。角色�
 （character-closed-eval）：gt 走角色四列嵌套表（load_character_gt_file）
 ，起跑校验「gt↔粒度搭配」与每片 GT 角色落在 producer 角色池
 （characters[] 表序前 10 = _MAX_SCORING_CHARACTERS，越权拒绝），worker
-不加 eval_character_ids 过滤（角色池恒表序前 10，GT 前 10 约束使成本
+不加 eval_character_ids 过滤（角色池恒名称+描述齐全前 10，GT 前 10 约束使成本
 天然对齐），终态落 schema 3 角色报告（character_report.py，跳过影片级
 breakdown）。
 
@@ -126,7 +126,10 @@ from tagplatform.services.generation.assemble import (
     load_assembly_context,
 )
 from tagplatform.services.generation.closed.confidence import apply_confidence
-from tagplatform.services.generation.closed.producer import ClosedTagProducer
+from tagplatform.services.generation.closed.producer import (
+    ClosedTagProducer,
+    _scoring_scenes,
+)
 from tagplatform.services.generation.closed.run_config import (
     ClosedRunConfig,
     config_from_meta,
@@ -213,6 +216,11 @@ class MovieResult:
     produced: list[dict]
     elapsed_ms: int
     trace: dict | None = None
+    # 场景池口径留痕（闭环优化 2027-01）：producer `_scoring_scenes` 的
+    # 口径标签——"gt"（场景级 run 的 GT 过滤）/"highlight"（高光场景）/
+    # "all"（无 highlights 回退全场景）。读侧 meta.movies.scene_scope 按
+    # 片留痕；失败片 None（无产出无可言口径）。带默认值：既有构造点零改动
+    scene_scope: str | None = None
 
 
 @dataclass
@@ -473,7 +481,7 @@ class ClosedEvalService:
         至少一个 GT 场景存在于该片 content.json，越权 scene_id 全集一并
         拒绝；character run 专属——库∩gt 只认 character 粒度标签、每部
         选中影片至少一个 GT 角色落在该片 producer 角色池（characters[]
-        表序前 10），越权 character_id 全集一并拒绝）→
+        名称+描述齐全的前 10），越权 character_id 全集一并拒绝）→
         影片集（select_movies，custom 越权/未知模式在此报错）→ 并发 ≥1 →
         库就绪 → 库∩gt 非空 →
         Busy/上限（仍在校验段最后一位：自有活跃集合 + 对端评测服务 probe
@@ -509,6 +517,16 @@ class ClosedEvalService:
         # settings 的快照（不可能失败），前移不改变既有校验序的判定结果
         if config is None:
             config = resolve_eval_config(self.settings, None)
+        # 片间/片内并发互斥（闭环优化 2027-01）：片间并发 >1 时片内并发
+        # 强制 1——两维并发叠加会把在途 LLM 需求放大 concurrency ×
+        # inner_concurrency 倍，预算（llm_max_inflight）与实测耗时双双
+        # 失真；互斥后总在途仍由片间并发控制。片间 =1 时片内并发照常
+        # 生效（单片慢、锚点级并行正是片内并发的用武之地）。在 job
+        # 构造前覆写 config：meta_config 自动留痕生效值（免另写 meta 键），
+        # producer 串行门（inner_concurrency ≤1）与 scorer/confidence
+        # 批级并行消费同一 config，一处覆写全链生效
+        if concurrency > 1 and config.inner_concurrency > 1:
+            config = replace(config, inner_concurrency=1)
         # gt 形制判别（Task 2 gt_scope）：按首行分派读入口与校验分支——
         # scene 四列走嵌套表 + 场景级搭配规则；character 四列走嵌套表 +
         # 角色级搭配规则；content 三列走现行为
@@ -661,12 +679,13 @@ class ClosedEvalService:
                     "scene gt 与 content.json 场景对不上（早失败不静默"
                     "缩圈）——" + "；".join(detail))
         if eval_scope == "character":
-            # GT 角色必须落在该片 producer 角色池（`content.content.
-            # characters[]` 表序前 10 = _MAX_SCORING_CHARACTERS）内：表序
-            # 10 之外的角色结构性无产出，标了会把打标质量测成角色选择质量
-            # （no_output 拉低指标，spec §3.1 拍板 2026-12-20 分歧点 3）
-            # ——早失败纪律同场景款（越权不静默缩圈），越权 (movieId,
-            # characterId) 全集与无可用 GT 角色的片名一并进报错明细
+            # GT 角色必须落在该片 producer 角色池内：名称+描述齐全取
+            # 前 _MAX_SCORING_CHARACTERS 个（producer `_scoring_
+            # character_pool` 口径，闭环优化 2027-01——池外角色结构性
+            # 无产出，标了会把打标质量测成角色选择质量，no_output 拉低
+            # 指标，spec §3.1 拍板 2026-12-20 分歧点 3）——早失败纪律
+            # 同场景款（越权不静默缩圈），越权 (movieId, characterId)
+            # 全集与无可用 GT 角色的片名一并进报错明细
             reader = DatasetReader(root)
             unknown_pairs: list[str] = []
             empty_movies: list[str] = []
@@ -677,9 +696,11 @@ class ClosedEvalService:
                     raise EvalValidationError(
                         f"影片内容不可读：{tt}"
                         f"（{type(exc).__name__}: {exc}）") from None
-                characters = (content.content.characters or [])[
+                pool = [c for c in (content.content.characters or [])
+                        if (c.name or "").strip()
+                        and (c.description or "").strip()][
                     :_MAX_SCORING_CHARACTERS]
-                known = {c.character_id for c in characters}
+                known = {c.character_id for c in pool}
                 gt_characters = gt.get(tt, {})
                 unknown_pairs.extend(
                     f"{tt}/{character_id}"
@@ -690,7 +711,7 @@ class ClosedEvalService:
             if unknown_pairs or empty_movies:
                 detail = []
                 if unknown_pairs:
-                    detail.append("越权 character_id（角色超出表序前 10）："
+                    detail.append("越权 character_id（角色超出名称+描述齐全的前 10）："
                                   + ", ".join(sorted(unknown_pairs)))
                 if empty_movies:
                     detail.append("无可用 GT 角色的影片："
@@ -1507,6 +1528,7 @@ class ClosedEvalService:
         error: str | None = None
         produced: list[dict] = []
         trace: dict | None = None
+        scene_scope: str | None = None
         reader = DatasetReader(job.dataset_root)
         for _attempt in range(1 + RETRY_PER_MOVIE):
             sink = ProduceTrace()  # 每 attempt 独立采集器：失败尝试随之丢弃
@@ -1517,7 +1539,7 @@ class ClosedEvalService:
                 # 该片 GT 声明的场景打标——job.gt 是全数据集嵌套表（裁决
                 # 2：先验基线按全表排序），逐片取子集派生 eval_scene_ids；
                 # content/character run None = 不过滤（生产链零变化——
-                # 角色级无 eval_character_ids：producer 角色池恒表序前 10，
+                # 角色级无 eval_character_ids：producer 角色池恒名称+描述齐全前 10，
                 # GT 前 10 约束使成本天然对齐，spec 拍板 2026-12-20）
                 eval_scene_ids = (frozenset(job.gt.get(tt, {}))
                                   if job.eval_scope == "scene" else None)
@@ -1527,6 +1549,10 @@ class ClosedEvalService:
                                   asset_dir=reader.asset_dir(tt),
                                   input_modalities=job.modalities,
                                   eval_scene_ids=eval_scene_ids)
+                # 场景池口径（闭环优化 2027-01）：随 spec 从 producer 单源
+                # 取（gt/highlight/all）——meta 留痕与 producer 打分同源，
+                # 口径漂移在读侧不可辨
+                scene_scope = _scoring_scenes(spec)[1]
                 tags = job.context.producer.produce(
                     spec, self._llm, self._embedder, trace=sink)
                 if job.config.confidence_enabled:
@@ -1556,8 +1582,10 @@ class ClosedEvalService:
                 error = f"{type(exc).__name__}: {exc}"
                 produced = []
                 trace = None  # 失败尝试的 sink 丢弃（半截追踪不落）
+                scene_scope = None  # 失败尝试的口径丢弃（无产出无可言口径）
         return MovieResult(tt=tt, title=title, ok=error is None, error=error,
                            produced=produced, trace=trace,
+                           scene_scope=scene_scope,
                            elapsed_ms=int((time.perf_counter() - started) * 1000))
 
     def _write_llm_raw(self, job: _EvalJob, tt: str, rows: list[dict]) -> None:
@@ -1612,7 +1640,9 @@ class ClosedEvalService:
         return [{"tt": r.tt, "title": r.title, "ok": r.ok, "error": r.error,
                  "produced": r.produced, "gt": job.gt.get(r.tt, {}),
                  "elapsed_ms": r.elapsed_ms,
-                 **({"trace": r.trace} if r.trace is not None else {})}
+                 **({"trace": r.trace} if r.trace is not None else {}),
+                 **({"scene_scope": r.scene_scope}
+                    if r.scene_scope is not None else {})}
                 for r in results]
 
     def _publish_live(self, job: _EvalJob, results: list[MovieResult]) -> None:
@@ -1658,6 +1688,18 @@ class ClosedEvalService:
         })
         if error is not None:
             meta["error"] = error
+        # 场景池口径留痕（闭环优化 2027-01）：meta.movies.scene_scope 按
+        # 片记录（gt/highlight/all）——无 highlights 的片标 "all"（前端
+        # 展示「全场景（无高光）」）；失败片 None（无产出无可言口径）。
+        # 起跑时 meta["movies"] 只有 mode/ids（快照语义不变——口径在
+        # 终态才有真值），终态原地补键（老 run 无此键 → 读侧
+        # meta.get 兜底「暂无」）
+        if "movies" in meta:
+            meta["movies"] = {
+                **meta["movies"],
+                "scene_scope": {r.tt: r.scene_scope
+                                for r in results if r.scene_scope},
+            }
         # retry 挂钩③（spec §4.5）：终态回填本轮 retries 条目
         if job.retry_ctx is not None:
             retries = meta.setdefault("retries", [])

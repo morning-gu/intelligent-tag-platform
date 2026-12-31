@@ -195,14 +195,41 @@ class UpstreamScene(BaseModel):
         return self
 
 
+class UpstreamHighlight(BaseModel):
+    """上游高光片段：content 级与 scenes 平级的数组元素（2027-01 对接）。
+
+    实测格式（report/test.json）：{highlight_id, title, description,
+    thumbnail, score, start_ms, end_ms}——识别部门按剧情重要度挑的
+    「值得看的片段」，电视剧 3~5 个、电影 6~10 个。时间戳只约束
+    end_ms >= start_ms（与场景同款纪律）。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    highlight_id: str | None = None
+    title: str | None = None
+    description: str | None = None
+    thumbnail: str | None = None
+    score: float | None = None
+    start_ms: int = Field(default=0, ge=0)
+    end_ms: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _check_order(self) -> "UpstreamHighlight":
+        if self.end_ms < self.start_ms:
+            raise ValueError("highlights.end_ms 必须大于等于 start_ms")
+        return self
+
+
 class UpstreamContent(BaseModel):
-    """上游内容正文：整体剧情描述 + 角色表 + 场景列表。"""
+    """上游内容正文：整体剧情描述 + 角色表 + 场景列表 + 高光片段。"""
 
     model_config = ConfigDict(extra="ignore")
 
     description: str | None = None
     characters: list[UpstreamCharacter] = Field(default_factory=list)
     scenes: list[UpstreamScene] = Field(default_factory=list)
+    highlights: list[UpstreamHighlight] = Field(default_factory=list)
 
 
 class UpstreamPayload(BaseModel):
