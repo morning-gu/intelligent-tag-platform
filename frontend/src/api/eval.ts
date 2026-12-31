@@ -588,7 +588,9 @@ export interface FunnelCounts {
  * （None=算不出——失败片/无交集/θ-空相关集/全零分级增益，前端「暂无」，
  * None≠0）；行序由服务层给出（失败置顶 → p_at_k 升序 → null 垫底 → 同分
  * 按 tt），前端不重排；funnel 为漏斗十键计数（新 run 且 raw 行带 trace
- * 才有；老 run/失败片 → null「暂无」）。 */
+ * 才有；老 run/失败片 → null「暂无」）；scene_scope 为场景池口径
+ * （gt=GT 场景 / highlight=高光场景 / all=全场景·无高光回退——闭环优化
+ * 2027-01）：老 run/失败片 → null「暂无」，不参与排序。 */
 export interface MovieSummaryRow {
   tt: string
   title: string
@@ -604,6 +606,7 @@ export interface MovieSummaryRow {
   n_produced: number
   n_relevant: number
   funnel: FunnelCounts | null
+  scene_scope: string | null
 }
 
 /** 单片摘要包层（与后端 MovieSummaryOut 一致，报告重设计 2026-12-01

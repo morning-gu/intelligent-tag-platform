@@ -146,12 +146,28 @@ class Scene(BaseModel):
     background_music: str | None = None
 
 
+class Highlight(BaseModel):
+    """高光片段：content 级与 scenes 平级（上游扩展 2027-01）。
+
+    上游视频理解部门按剧情重要度挑的「值得看的片段」，场景级打标
+    的高光口径数据源（只对有高光覆盖的场景打标）。
+    """
+
+    highlight_id: str | None = None
+    title: str | None = None
+    description: str | None = None
+    thumbnail: str | None = None
+    score: float | None = None
+    time_range: TimeRange
+
+
 class ContentBody(BaseModel):
     """内容正文：整体剧情摘要 + 角色表 + 场景列表（可为 0 个场景）。"""
 
     summary: str
     scenes: list[Scene]
     characters: list[Character] = Field(default_factory=list)
+    highlights: list[Highlight] = Field(default_factory=list)
 
 
 class AssetInfo(BaseModel):

@@ -32,6 +32,7 @@ from tagplatform.schemas.content import (
     DialogueEmotion,
     Entity,
     Event,
+    Highlight,
     MetaInfo,
     Scene,
     TimeRange,
@@ -203,7 +204,20 @@ def to_content_json(up: UpstreamPayload) -> ContentJSON:
             video_uri=up.asset.video_uri,
             language=up.asset.language,
         ),
-        content=ContentBody(summary=summary, characters=characters, scenes=scenes),
+        content=ContentBody(
+            summary=summary, characters=characters, scenes=scenes,
+            highlights=[
+                Highlight(
+                    highlight_id=h.highlight_id,
+                    title=h.title,
+                    description=h.description,
+                    thumbnail=h.thumbnail,
+                    score=h.score,
+                    time_range=TimeRange(start_ms=h.start_ms,
+                                         end_ms=h.end_ms),
+                )
+                for h in up.content.highlights
+            ]),
         metadata=MetaInfo(
             source=_SOURCE,
             model_version=None,

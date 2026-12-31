@@ -105,6 +105,7 @@ const SUMMARY: MovieSummaryPayload = {
       n_produced: 0,
       n_relevant: 5,
       funnel: null,
+      scene_scope: null,
     },
     {
       tt: 'tt0000001',
@@ -121,6 +122,7 @@ const SUMMARY: MovieSummaryPayload = {
       n_produced: 10,
       n_relevant: 10,
       funnel: FUNNEL,
+      scene_scope: 'gt',
     },
     {
       tt: 'tt0000002',
@@ -136,6 +138,8 @@ const SUMMARY: MovieSummaryPayload = {
       elapsed_ms: 3000,
       n_produced: 4,
       n_relevant: 0,
+      scene_scope: 'all',
+      scene_scope: 'all',
       funnel: {
         n_recall: 4,
         n_mentioned: 4,
@@ -373,6 +377,17 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     expect(mockedGetRunMovieDetail).toHaveBeenCalledTimes(1)
   })
 
+  it('场景口径列：gt/highlight/all 三标签与老 run「暂无」（闭环优化 2027-01）', async () => {
+    render(<ClosedEvalMovieTable runId={RUN_ID} />)
+    await screen.findByText('tt0000003')
+
+    // SUMMARY 三行：失败片 null（暂无，多个指标列同为暂无 → getAllByText）、
+    // 坏例片 gt、无交集片 all
+    expect(within(rowOf('tt0000003')).getAllByText('暂无').length).toBeGreaterThan(0)
+    expect(within(rowOf('tt0000001')).getByText('GT 场景')).toBeInTheDocument()
+    expect(within(rowOf('tt0000002')).getByText('全场景（无高光）')).toBeInTheDocument()
+  })
+
   it('失败片打开抽屉只渲染 error 原文，不发明细请求', async () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000003')
@@ -389,9 +404,9 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
     render(<ClosedEvalMovieTable runId={RUN_ID} />)
     await screen.findByText('tt0000003')
 
-    // 失败片：三指标 null → 3 个暂无（Spearman/漏斗列已隐藏）；
-    // 无交集片三指标 null → 3 个；有值行不出暂无
-    expect(within(rowOf('tt0000003')).getAllByText('暂无')).toHaveLength(3)
+    // 失败片：三指标 null + 场景口径 null → 4 个暂无（Spearman/漏斗列已隐藏）；
+    // 无交集片三指标 + 场景口径 null → 4 个；有值行不出暂无
+    expect(within(rowOf('tt0000003')).getAllByText('暂无')).toHaveLength(4)
     expect(within(rowOf('tt0000002')).getAllByText('暂无')).toHaveLength(3)
     expect(within(rowOf('tt0000001')).queryByText('暂无')).not.toBeInTheDocument()
   })
@@ -988,6 +1003,7 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
           elapsed_ms: 1000,
           n_produced: 3,
           n_relevant: 8,
+          scene_scope: 'highlight',
           funnel: {
             n_recall: 8,
             n_mentioned: 7,
@@ -1015,6 +1031,7 @@ describe('ClosedEvalMovieTable 单片明细表', () => {
           elapsed_ms: 2000,
           n_produced: 5,
           n_relevant: 5,
+          scene_scope: 'gt',
           funnel: {
             n_recall: 5,
             n_mentioned: 5,

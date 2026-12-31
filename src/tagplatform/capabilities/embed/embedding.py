@@ -219,6 +219,7 @@ class RemoteEmbedder:
         mock/测试路径连 import 开销都不付。
         """
         import json
+        import urllib.error
         import urllib.request
 
         timeout = self.timeout
@@ -228,8 +229,21 @@ class RemoteEmbedder:
             req = urllib.request.Request(
                 url, data=payload, method="POST",
                 headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                # 网关 502 类错误响应体带上游诊断（实测
+                # {"detail":"upstream unreachable: ... Connection
+                # refused"}）——原样抛 HTTPError 只剩状态码，服务端
+                # /run 的 error 列可读性尽失；拼接 body 透传根因。
+                body = exc.read().decode("utf-8", "replace").strip()
+                detail = f"（响应体：{body[:200]}）" if body else ""
+                raise urllib.error.HTTPError(
+                    url, exc.code,
+                    f"{exc.reason}：POST {url} {detail}" if detail
+                    else f"{exc.reason}：POST {url}",
+                    exc.headers, None) from exc
 
         return transport
 

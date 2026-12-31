@@ -48,6 +48,7 @@ import hashlib
 import json
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -112,7 +113,8 @@ _UPSTREAM_TEMPLATE = """{{
   "asset": {{"asset_id": "{tt}", "asset_type": "movie", "title": "{title}"}},
   "content": {{
     "description": "一部测试影片的整体剧情描述。",
-    "characters": [{{"character_id": "character_001", "name": "主角"}}],
+    "characters": [{{"character_id": "character_001", "name": "主角",
+                     "description": "影片核心人物，贯穿全片推动主线。"}}],
     "scenes": [
       {{
         "scene_id": "scene_001", "start_ms": 0, "end_ms": 60000,
@@ -528,7 +530,13 @@ def test_run_completes_and_writes_artifacts(svc, root):
     # 在途 LLM 预算留痕（eval-concurrent 2026-12）：起跑快照——排队变慢
     # 归因「当时预算」的口径源
     assert meta["llm_max_inflight"] == svc.settings.llm_max_inflight
-    assert meta["movies"] == {"mode": "all", "ids": ["tt0000001", "tt0000002"]}
+    assert meta["movies"]["mode"] == "all"
+    assert meta["movies"]["ids"] == ["tt0000001", "tt0000002"]
+    # 场景池口径留痕（闭环优化 2027-01）：测试数据集无 highlights →
+    # 全场景回退口径 "all"（老数据兼容红线）；真实数据下有高光的片
+    # 标 "highlight"，场景级 run 标 "gt"
+    assert meta["movies"]["scene_scope"] == {"tt0000001": "all",
+                                             "tt0000002": "all"}
     assert (meta["status"], meta["done"], meta["total"],
             meta["failed"]) == ("succeeded", 2, 2, 0)
     # 报告三件套与历史扫描终态摘要（含 finished_at）
@@ -926,13 +934,13 @@ def test_closed_character_gt_scope_mismatch_rejected(svc, root):
 
 
 def test_closed_character_gt_beyond_top10_rejected(svc, root):
-    """GT 声明表序前 10 之外的角色（characters[] 第 11 个——producer 角色
-    池 = `content.content.characters[:10]`，表序 10 之外结构性无产出，标
+    """GT 声明池外角色（characters[] 第 11 个无描述——producer 角色池
+    （闭环优化 2027-01）= 名称+描述齐全的前 10，池外结构性无产出，标
     了会把打标质量测成角色选择质量）→ 起跑拒绝，越权 (movieId,
-    characterId) 全集与「角色超出表序前 10」进文案（早失败不静默缩圈）；
-    表序前 10 内的角色照常（同表 character_001 不进越权明细）。校验失败
-    不占活跃集合。"""
-    # 夹具：content.json 扩到 11 个角色（characters[:10] 之外恰 1 个）
+    characterId) 全集与「角色超出名称+描述齐全的前 10」进文案（早失败
+    不静默缩圈）；池内角色照常（同表 character_001 不进越权明细）。
+    校验失败不占活跃集合。"""
+    # 夹具：content.json 扩到 11 个角色（名称齐、描述缺——全部滤出池外）
     path = Path(root) / "data" / "tt0000001" / "content.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     data["content"]["characters"] = [
@@ -949,11 +957,11 @@ def test_closed_character_gt_beyond_top10_rejected(svc, root):
                   config=resolve_eval_config(
                       svc.settings, {"target_scopes": ["character"]}))
     message = str(exc_info.value)
-    # 越权 (movieId, characterId) 全集 + 表序前 10 文案；片内可用角色
-    # character_001 不在明细（该片不算「无可用 GT 角色」）
+    # 越权 (movieId, characterId) 全集 + 名称+描述口径文案：无描述时
+    # character_001 同样滤出池外（越权明细两行全收——描述过滤语义正控）
     assert "tt0000001/character_011" in message
-    assert "角色超出表序前 10" in message
-    assert "character_001" not in message
+    assert "tt0000001/character_001" in message
+    assert "角色超出名称+描述齐全的前 10" in message
     assert svc.active_run_ids() == ()
 
 
@@ -2220,12 +2228,17 @@ def test_start_default_config_confidence_off(eval_setup):
     """缺省起跑（config=None → resolve_eval_config(settings, None)）：
     meta.config 全量留痕生效值（各键=缺省回落值、confidence.enabled=False
     ——D1 评测置信度默认关）、raw 行 confidence 全 None（二值语义：未开启
-    即无置信度，绝不回落 producer 的 Sevi 占位）。"""
+    即无置信度，绝不回落 producer 的 Sevi 占位）。
+
+    片间并发互斥（闭环优化 2027-01）：缺省 concurrency=4>1 → inner_
+    concurrency 强制 1——meta 留痕的是生效值（断言按互斥口径比）。"""
     svc = eval_setup(llm=_StableHashLLM())
     run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(), wait=True)
     assert svc.get(run_id).status == "succeeded"
     meta = _read_meta(svc, run_id)
-    assert meta["config"] == meta_config(resolve_eval_config(svc.settings, None))
+    resolved = resolve_eval_config(svc.settings, None)
+    expected = replace(resolved, inner_concurrency=1)
+    assert meta["config"] == meta_config(expected)
     assert meta["config"]["confidence"]["enabled"] is False
     assert meta["config"]["ranking"]["max_tags"] == 10
     assert meta["config"]["recall"]["mode"] == "per_dir"
@@ -2239,13 +2252,16 @@ def test_start_config_overrides_flow_to_meta(svc):
     """config 覆盖（recall_mode=global、frame_budget=0）→ meta.config 全量
     留痕生效值 + 顶层双写键同值（closed_recall_mode / closed_frame_budget
     换源 config.recall_mode / config.frame_budget；缺省起跑时与 settings
-    现值同值——见 test_start_default_config_confidence_off 的对照断言）。"""
+    现值同值——见 test_start_default_config_confidence_off 的对照断言）。
+
+    片间并发互斥（闭环优化 2027-01）：缺省 concurrency=4>1 → 传入
+    config 的 inner_concurrency 覆写为 1——meta 留痕生效值。"""
     config = ClosedRunConfig(recall_mode="global", frame_budget=0)
     run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                        config=config, wait=True)
     assert svc.get(run_id).status == "succeeded"
     meta = _read_meta(svc, run_id)
-    assert meta["config"] == meta_config(config)
+    assert meta["config"] == meta_config(replace(config, inner_concurrency=1))
     assert meta["config"]["recall"]["mode"] == "global"
     assert meta["config"]["recall"]["frame_budget"] == 0
     assert meta["closed_recall_mode"] == "global"

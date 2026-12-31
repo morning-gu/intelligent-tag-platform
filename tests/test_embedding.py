@@ -237,6 +237,34 @@ def test_remote_missing_data_rejected():
         e.embed(["a"], role="query")
 
 
+def test_remote_http_error_carries_url_and_body():
+    """真实 transport 的 HTTPError 透传端点 URL 与响应体根因（2026-12-31
+    修复：网关 502 响应体带上游诊断 {"detail":"upstream unreachable:
+    ... Connection refused"}——原样抛只剩状态码，run 的 error 列不可
+    辨；现 reason 追加「POST {url}（响应体：…）」）。urlopen 打桩零
+    网络。"""
+    import io
+    import urllib.error
+    import urllib.request
+
+    def fake_urlopen(req, timeout=None):
+        raise urllib.error.HTTPError(
+            req.full_url, 502, "Bad Gateway", None,
+            io.BytesIO(b'{"detail":"upstream unreachable: Connection refused"}'))
+
+    e = RemoteEmbedder("http://gw:1080/v1")
+    transport = e._build_transport()
+    original = urllib.request.urlopen
+    urllib.request.urlopen = fake_urlopen
+    try:
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            transport("http://gw:1080/v1/embeddings", "bge-m3", ["文本"])
+    finally:
+        urllib.request.urlopen = original
+    assert "POST http://gw:1080/v1/embeddings" in exc.value.reason
+    assert "upstream unreachable" in exc.value.reason
+
+
 # ---------- 工厂：backend 开关（默认 local，行为与历史版本一致） ----------
 
 

@@ -61,7 +61,8 @@ from tagplatform.services.generation.closed.parse import LLMParseError
 from tagplatform.settings import Settings
 from tests.library_fixture import library_root, write_library
 from tagplatform.schemas.content import (Character, CharacterEmotion,
-                                         ContentJSON)
+                                         ContentJSON, Highlight, Scene,
+                                         TimeRange)
 
 # 两个目录 × 各 3 条：dir_genre（静态）/ dir_mood（动态）
 _LIB_TAGS = [
@@ -2198,6 +2199,127 @@ def test_v5_eval_scene_ids_none_unchanged(session, content_fixture):
     assert [(t.tag_id, t.target_type, t.target_id, t.relevance_score)
             for t in a] == [(t.tag_id, t.target_type, t.target_id,
                              t.relevance_score) for t in b]
+
+
+def test_scoring_scenes_highlight_filter(session, content_fixture):
+    """闭环优化 2027-01：有 highlights 的片只打时间区间重叠的场景。
+
+    夹具加两个场景（scene_002/003）+ 两条高光（只覆盖 scene_001 与
+    scene_002）→ 场景池只剩 scene_001/002（scene_003 无高光不打）。
+    """
+    import copy
+
+    data = copy.deepcopy(content_fixture)
+    data.content.scenes = [
+        Scene(scene_id="scene_001", time_range=TimeRange(
+            start_ms=0, end_ms=60000), description="开场对话。"),
+        Scene(scene_id="scene_002", time_range=TimeRange(
+            start_ms=60000, end_ms=90000), description="两人再次相遇。"),
+        Scene(scene_id="scene_003", time_range=TimeRange(
+            start_ms=90000, end_ms=120000), description="尾声。"),
+    ]
+    data.content.highlights = [
+        Highlight(highlight_id="h1", title="开场争执",
+                   time_range=TimeRange(start_ms=0, end_ms=30000)),
+        Highlight(highlight_id="h2", title="重逢",
+                   time_range=TimeRange(start_ms=60000, end_ms=70000)),
+    ]
+    extra_tags = [("tag_301", "剧情反转", "dir_scene", "关键时刻的情节反转")]
+    produced = _produce_v5_with_mock(
+        session, data, extra_dirs=[_SCENE_DIR], extra_tags=extra_tags)
+    scene_targets = {t.target_id for t in produced
+                     if t.target_type == "scene"}
+    assert scene_targets <= {"scene_001", "scene_002"}
+    assert "scene_003" not in scene_targets
+
+
+def test_scoring_scenes_no_highlights_fallback(session, content_fixture):
+    """闭环优化 2027-01：无 highlights 的片回退全场景（老数据兼容红线）。"""
+    import copy
+
+    data = copy.deepcopy(content_fixture)
+    data.content.scenes = [
+        Scene(scene_id="scene_001", time_range=TimeRange(
+            start_ms=0, end_ms=60000), description="开场对话。"),
+        Scene(scene_id="scene_002", time_range=TimeRange(
+            start_ms=60000, end_ms=90000), description="两人再次相遇。"),
+    ]
+    assert data.content.highlights == []
+    extra_tags = [("tag_301", "剧情反转", "dir_scene", "关键时刻的情节反转")]
+    produced = _produce_v5_with_mock(
+        session, data, extra_dirs=[_SCENE_DIR], extra_tags=extra_tags)
+    scene_targets = {t.target_id for t in produced
+                     if t.target_type == "scene"}
+    assert scene_targets == {"scene_001", "scene_002"}
+
+
+def test_scoring_scenes_gt_wins_over_highlight(session, content_fixture):
+    """闭环优化 2027-01：eval_scene_ids（GT 过滤）优先于高光过滤。
+
+    高光覆盖 scene_001/002，但 GT 只声明 scene_002 → 场景池只剩
+    scene_002（答案表优先——gt_wins 拍板）。
+    """
+    import copy
+
+    data = copy.deepcopy(content_fixture)
+    data.content.scenes = [
+        Scene(scene_id="scene_001", time_range=TimeRange(
+            start_ms=0, end_ms=60000), description="开场对话。"),
+        Scene(scene_id="scene_002", time_range=TimeRange(
+            start_ms=60000, end_ms=90000), description="两人再次相遇。"),
+    ]
+    data.content.highlights = [
+        Highlight(highlight_id="h1", title="开场争执",
+                  time_range=TimeRange(start_ms=0, end_ms=30000)),
+        Highlight(highlight_id="h2", title="重逢",
+                  time_range=TimeRange(start_ms=60000, end_ms=70000)),
+    ]
+    extra_tags = [("tag_301", "剧情反转", "dir_scene", "关键时刻的情节反转")]
+    produced = _produce_v5_with_mock(
+        session, data, extra_dirs=[_SCENE_DIR], extra_tags=extra_tags,
+        eval_scene_ids=frozenset({"scene_002"}))
+    scene_targets = {t.target_id for t in produced
+                     if t.target_type == "scene"}
+    assert scene_targets == {"scene_002"}
+
+
+def test_scoring_character_pool_filters_name_description(
+        session, content_fixture):
+    """闭环优化 2027-01：角色池只收名称+描述齐全的角色（前 10 不足不补）。
+
+    夹具 3 角色：char_001 齐全、char_002 无描述（滤出）、char_003 无名称
+    （滤出）→ 池只剩 char_001；角色级实例只可能锚 char_001。
+    """
+    import copy
+
+    data = copy.deepcopy(content_fixture)
+    data.content.characters = [
+        Character(character_id="char_001", name="角色A",
+                  description="急躁的仓库管理员"),
+        Character(character_id="char_002", name="角色B",
+                  description=None),
+        Character(character_id="char_003", name=None,
+                  description="无名角色的描述"),
+    ]
+    for scene in data.content.scenes:
+        scene.character_ids = ["char_001", "char_002", "char_003"]
+    from tagplatform.services.generation.closed.producer import (
+        ClosedTagProducer as _Producer)
+    character_dir = {
+        "dir_id": "dir_character", "parent_id": None, "level": 1,
+        "dir_name": "角色特质", "dir_type": "dir_dynamic",
+        "applicable_scope": "character", "description": "人物性格特质",
+        "aliases": []}
+    _seed_library(extra_dirs=[character_dir],
+                  extra_tags=[("tag_401", "性格急躁", "dir_character",
+                               "易怒冲动的人物性格")])
+    spec = _build_spec(session, data, run_id="rg83",
+                       policy=GenerationPolicy(max_tags=10),
+                       closed_config=_v5_cfg(recall_mode="global"))
+    produced = _Producer().produce(spec, MOCK_LLM, MOCK_EMBEDDER)
+    char_targets = {t.target_id for t in produced
+                    if t.target_type == "character"}
+    assert char_targets <= {"char_001"}
 
 
 def _v5_character_content(content_fixture) -> "ContentJSON":

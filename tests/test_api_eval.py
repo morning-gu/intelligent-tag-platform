@@ -869,6 +869,40 @@ def test_dataset_root_default_and_switch(client, tmp_path):
     assert client.get(f"{_BASE}/dataset-root").json()["root"] == str(root_b)
 
 
+def test_dataset_root_accepts_scene_or_character_only_root(client, tmp_path):
+    """只有 scene/character 四列 gt（无 content 三列 gt）的根也能设置
+    dataset-root（修复 2026-12-31：此前 set_dataset_root 只校验三列
+    scan_datasets → 场景/角色-only 根 400 误拒，与 list_datasets 三扫描
+    合并口径矛盾）；空根照旧 400。"""
+    # scene-only 根
+    scene_root = tmp_path / "scene-only"
+    _write_dataset(scene_root)
+    (scene_root / "gt" / "emotion.csv").unlink()
+    _write_scene_gt(scene_root)
+    r = client.post(f"{_BASE}/dataset-root", json={"root": str(scene_root)})
+    assert r.status_code == 200
+    rows = client.get(f"{_BASE}/datasets").json()
+    assert [row["id"] for row in rows] == ["scene-seed"]
+    assert rows[0]["scope"] == "scene"
+    # character-only 根
+    char_root = tmp_path / "char-only"
+    _write_dataset(char_root)
+    (char_root / "gt" / "emotion.csv").unlink()
+    _write_character_gt(char_root)
+    r = client.post(f"{_BASE}/dataset-root", json={"root": str(char_root)})
+    assert r.status_code == 200
+    rows = client.get(f"{_BASE}/datasets").json()
+    assert [row["id"] for row in rows] == ["character-seed"]
+    assert rows[0]["scope"] == "character"
+    # 两粒度都缺（gt 目录空）→ 400 照旧
+    no_gt_root = tmp_path / "no-gt"
+    _write_dataset(no_gt_root)
+    (no_gt_root / "gt" / "emotion.csv").unlink()
+    r = client.post(f"{_BASE}/dataset-root", json={"root": str(no_gt_root)})
+    assert r.status_code == 400
+    assert "数据集" in r.json()["detail"]
+
+
 def test_admin_only_all_endpoints(client):
     """全部 15 端点仅 admin：建 reviewer → 换登录态 → 逐一 403。"""
     _seed_dataset_and_library(client)
@@ -1006,10 +1040,12 @@ def test_run_movies_endpoint(client):
     assert hit["spearman"] == pytest.approx(0.4)
     assert (hit["n_produced"], hit["n_relevant"]) == (4, 3)
     # 摘要行全键契约（不多不少；管线追踪 Task 4 增 funnel 恒在键——
-    # 本夹具 raw 行无 trace → null）
+    # 本夹具 raw 行无 trace → null；闭环优化 2027-01 增 scene_scope
+    # 恒在键——raw 行无该键 → null）
     assert {"tt", "title", "ok", "error", "spearman", "p_at_k", "r_at_k",
             "p_n_at_k", "r_n_at_k", "ndcg_at_k", "elapsed_ms", "n_produced",
-            "n_relevant", "funnel"} == set(hit)
+            "n_relevant", "funnel", "scene_scope"} == set(hit)
+    assert hit["scene_scope"] is None  # 老 run 无键 → null（None≠「all」）
 
 
 def test_run_movie_detail_endpoint(client):

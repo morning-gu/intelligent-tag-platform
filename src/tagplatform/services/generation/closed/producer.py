@@ -302,6 +302,61 @@ def effective_scopes(spec: GenerationSpec, cfg: ClosedRunConfig) -> frozenset[st
     return frozenset(scopes) if scopes else frozenset(SCOPES)
 
 
+def _scoring_character_pool(spec: GenerationSpec) -> list:
+    """角色锚点池（闭环优化 2027-01）：有名称和描述的角色取前 10。
+
+    先滤掉缺名称或缺描述的角色再取 `_MAX_SCORING_CHARACTERS` 个，
+    不足不补（池小于 10 照跑）。评测链的 GT 前 10 约束与 producer 池
+    同源（eval/service.py 起跑校验与 character_report 均复用本口径）
+    ——任何一侧单独改都会静默漂移（校验放行的角色 producer 不打分，
+    no_output 假跌指标）。返回列表保持表序。
+    """
+    return [c for c in (spec.content.content.characters or [])
+            if (c.name or "").strip() and (c.description or "").strip()][
+        :_MAX_SCORING_CHARACTERS]
+
+
+def _highlight_scene_ids(spec: GenerationSpec) -> frozenset[str] | None:
+    """高光场景 id 集（闭环优化 2027-01）：None = 影片无 highlights。
+
+    场景与高光按时间区间重叠判定（拍板：start < h.end 且 end > h.start）。
+    无 highlights 数据的影片返回 None（调用方回退全场景旧口径——老
+    数据兼容红线）；有 highlights 但没有任何场景与之重叠是数据异常，
+    同样返回 None 回退全场景（宁多打不漏打）。
+    """
+    highlights = spec.content.content.highlights or []
+    if not highlights:
+        return None
+    ids = {
+        s.scene_id
+        for s in spec.content.content.scenes
+        if any(s.time_range.start_ms < h.time_range.end_ms
+               and s.time_range.end_ms > h.time_range.start_ms
+               for h in highlights)}
+    return frozenset(ids) if ids else None
+
+
+def _scoring_scenes(spec: GenerationSpec) -> tuple[list, str]:
+    """场景锚点池与口径标签（闭环优化 2027-01）。
+
+    优先级：eval_scene_ids（评测场景级 run 的 GT 过滤，拍板
+    gt_wins——答案表优先于高光）> 高光场景（时间区间重叠）> 全场景
+    （无 highlights 的影片回退旧口径）。返回 (场景列表, 口径标签)——
+    口径标签供 eval meta 留痕与日志（"gt" / "highlight" / "all"）。
+    """
+    scenes = spec.content.content.scenes
+    if spec.eval_scene_ids is not None:
+        scored = [s for s in scenes
+                  if s.scene_id in spec.eval_scene_ids]
+        return scored, "gt"
+    highlight_ids = _highlight_scene_ids(spec)
+    if highlight_ids is not None:
+        scored = [s for s in scenes
+                  if s.scene_id in highlight_ids]
+        return scored, "highlight"
+    return scenes, "all"
+
+
 def _resolve_frame_parts(spec: GenerationSpec) -> list[dict]:
     """按帧预算从影片目录构建关键帧消息 parts（v11）。
 
@@ -798,15 +853,10 @@ def _produce_v5(spec: GenerationSpec, llm, trace: ProduceTrace | None,
     scene_pool = [c for c in candidates if c.scope == SCOPE_SCENE]
     character_pool = [c for c in candidates if c.scope == SCOPE_CHARACTER]
     scenes = spec.content.content.scenes
-    characters = (spec.content.content.characters or [])[
-        :_MAX_SCORING_CHARACTERS]
-    # 评测过滤（Phase 2c）：eval_scene_ids 非 None 时场景池只打 GT 声明的
-    # 场景（评测干跑只对 GT 场景打标，零候选零打分）——trace 入册与打分
-    # 循环走 scored_scenes；scenes_by_id（证据查找）保持全量。None 时
-    # scored_scenes 即 scenes 本身（同一对象，生产链逐字节零变化）。
-    scored_scenes = (scenes if spec.eval_scene_ids is None
-                     else [s for s in scenes
-                           if s.scene_id in spec.eval_scene_ids])
+    characters = _scoring_character_pool(spec)
+    # 场景锚点池（闭环优化 2027-01）：评测 GT 过滤 > 高光场景 > 全场景
+    # （无 highlights 回退——老数据兼容红线）；口径标签随打分日志留痕
+    scored_scenes, scene_scope_note = _scoring_scenes(spec)
     scenes_by_id = {scene.scene_id: scene for scene in scenes}
     if trace is not None:
         # 1. content 池候选入册（原路径冻结：batch = 切批序）
@@ -983,11 +1033,8 @@ def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
     锚点序合并——与串行版同序同值。
     """
     scenes = spec.content.content.scenes
-    characters = (spec.content.content.characters or [])[
-        :_MAX_SCORING_CHARACTERS]
-    scored_scenes = (scenes if spec.eval_scene_ids is None
-                     else [s for s in scenes
-                           if s.scene_id in spec.eval_scene_ids])
+    characters = _scoring_character_pool(spec)
+    scored_scenes, scene_scope_note = _scoring_scenes(spec)
     a, b, c = cfg.sf_weights
     # ---- 两池批参数（v19 外提为 worker 闭包共享的只读量；批参数是
     # 含 tag_id 的 dict 列表——_verdict_tag_dirs 契约） ----
@@ -999,12 +1046,12 @@ def _score_mount_pools(spec, llm, trace: ProduceTrace | None,
                              if character_on else [])
     if scene_on:
         logger.info(
-            "v5 场景级打分启动：场景 %d 个 × 候选 %d 个",
-            len(scored_scenes), len(scene_pool))
+            "v5 场景级打分启动：场景 %d 个（口径=%s）× 候选 %d 个",
+            len(scored_scenes), scene_scope_note, len(scene_pool))
     if character_on:
         logger.info(
-            "v5 角色级打分启动：角色 %d 个 × 候选 %d 个",
-            len(characters), len(character_pool))
+            "v5 角色级打分启动：角色 %d 个（名称+描述齐全取前 %d）× 候选 %d 个",
+            len(characters), _MAX_SCORING_CHARACTERS, len(character_pool))
 
     # ---- 单锚点三部件（v21 腿间+批级并行）：A = relevance 批调用 +
     # 门控过滤（trace.resolve 留在作业现场，同键末次为准——与 v19

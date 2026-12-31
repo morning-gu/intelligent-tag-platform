@@ -401,7 +401,10 @@ class MovieSummaryRowOut(BaseModel):
     原始产出条数含空间外；n_relevant 为 gt∩库 ≥θ2 计数（失败片也照数）；
     funnel 为漏斗十键计数（FunnelCountsOut）或 None——raw 行无 trace
     （老 run）→ None「暂无」（None≠0），键恒在。行序由服务层给出：失败
-    置顶 → p_at_k 升序 → null 垫底 → 同分按 tt。"""
+    置顶 → p_at_k 升序 → null 垫底 → 同分按 tt。scene_scope 为场景池
+    口径（gt=GT 场景过滤 / highlight=高光过滤 / all=无高光回退全场景——
+    闭环优化 2027-01）：raw 行条件键，老 run/失败片无键 → None
+    「暂无」，不参与排序。"""
 
     tt: str
     title: str | None = None
@@ -417,6 +420,7 @@ class MovieSummaryRowOut(BaseModel):
     n_produced: int
     n_relevant: int
     funnel: FunnelCountsOut | None = None
+    scene_scope: str | None = None
 
 
 class MovieSummaryOut(BaseModel):
@@ -1124,10 +1128,12 @@ def set_dataset_root(service, root: str) -> DatasetRootOut:
         raise HTTPException(
             status_code=400,
             detail=f"数据集根目录不存在或不是目录：{root}")
-    if not scan_datasets(root):
+    if not (scan_datasets(root) or scan_scene_datasets(root)
+            or scan_character_datasets(root)):
         raise HTTPException(
             status_code=400,
-            detail=f"目录 {root} 下未扫描到有效数据集（需 gt 三列 CSV）")
+            detail=f"目录 {root} 下未扫描到有效数据集"
+                   f"（需 content 三列 / scene 四列 / character 四列 gt CSV）")
     service.dataset_root_override = root
     return DatasetRootOut(root=service.effective_root, is_default=False)
 

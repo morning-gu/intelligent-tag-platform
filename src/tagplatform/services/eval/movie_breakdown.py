@@ -248,6 +248,8 @@ def summarize_movies(rows: list[dict], library_ids: set[str], *,
       float | None，None=算不出）+ n_produced（原始产出条数含空间外）+
       n_relevant（gt∩库 ≥**theta2** 计数，与漏检分类同门；失败片也照
       数）+ funnel（漏斗计数 dict 或 None——funnel_counts 派生，恒写键，
+      不参与排序）+ scene_scope（场景池口径 gt/highlight/all——闭环
+      优化 2027-01 raw 行条件键，老 run/失败片无键 → None「暂无」，
       不参与排序）；
     - 排序：失败置顶 → p_at_k 非空升序 → null 垫底 → 同分按 tt 字典序
       （垫底键只看 p，θ2 不参与排序）。
@@ -277,6 +279,7 @@ def summarize_movies(rows: list[dict], library_ids: set[str], *,
             "n_produced": len(row.get("produced") or []),
             "n_relevant": sum(1 for s in relevance.values() if s >= theta2),
             "funnel": funnel_counts(row.get("trace")),
+            "scene_scope": row.get("scene_scope"),
         })
     out.sort(key=lambda r: (r["ok"] is True, r["p_at_k"] is None,
                             r["p_at_k"] if r["p_at_k"] is not None else 0.0,
