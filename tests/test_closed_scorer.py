@@ -1213,3 +1213,19 @@ def test_genre_refine_in_system():
     stub2 = _FlakyLLM([_full_body()])
     score_relevance(stub2, _spec(), _candidates(2), _cfg(), None)
     assert "题材标签不互斥" not in stub2.requests[0][0]["content"]
+
+
+def test_system_prompt_genre_rejects_other_keys():
+    """genre=True 仅接 "content:relevance" 键（终审 2.g 响亮校验）：其余
+    键传 genre 是装配笔误——ValueError 响亮暴露而非静默把题材细则塞错腿
+    （题材细则锚定内容级 relevance 评分标准，塞错腿会换掉错误腿的契约且
+    无告警）；合法键不抛、其余键缺省 genre=False 照常组装。"""
+    from tagplatform.services.generation.closed.scorer import _system_prompt
+    with pytest.raises(ValueError, match="genre=True 只对"):
+        _system_prompt("content:desc", genre=True)
+    with pytest.raises(ValueError, match="genre=True 只对"):
+        _system_prompt("scene:relevance", genre=True)
+    with pytest.raises(ValueError, match="genre=True 只对"):
+        _system_prompt("character:relevance", genre=True)
+    _system_prompt("content:relevance", genre=True)  # 合法组合不抛
+    _system_prompt("scene:relevance")  # 缺省 genre=False 各键照常

@@ -15,8 +15,8 @@ content 为三段式 parts：材料 text、帧 parts、候选 text——固定�
   渲染）；scorer 各腿已换 `materials.py` 的 content_relevance_material。
   本模块旧同名材料函数（desc_material/dialogue_material/scene_*_material/
   character_*_material）已删除——消费者切换口径：scorer 各腿 →
-  materials.py；llm_recall → 本函数（过渡期与 materials.py 并存，Task 6
-  收口）。
+  materials.py；llm_recall/rank_strategies → 本函数（按计划保留的
+  legacy 材料，Task 6 五槽退役已完成收口）。
 - `visual_frame_parts`/`scene_visual_frame_parts`：视觉腿帧消息 parts
   （帧预算同 producer v11 语义：>0 时长降序前 N 中帧 / 0 空 / 负头中尾
   三帧），实现独立于 producer._resolve_frame_parts（producer 的 v5 臂
@@ -203,8 +203,15 @@ def _system_prompt(key: str, *, genre: bool = False) -> str:
 
     候选清单不进 system（user 末尾「# 标签列表」）；genre 只接
     "content:relevance"（relevance_prompt="genre" 时评分标准后追加题材
-    类型目录附加判定细则——弱模型提升实验 2026-12-29 口径平移）。
+    类型目录附加判定细则——弱模型提升实验 2026-12-29 口径平移），其余
+    键传 genre=True 是装配笔误——ValueError 响亮暴露（题材细则锚定内容
+    级 relevance 评分标准，静默落错腿会换掉错误腿的契约且无告警）。
     """
+    if genre and key != "content:relevance":
+        raise ValueError(
+            f"genre=True 只对 \"content:relevance\" 腿合法（当前键: "
+            f"{key!r}——题材细则仅接内容级 relevance，其余腿传 genre 是"
+            "装配笔误，响亮暴露而非静默落错材料）")
     role, stand, fmt = _SYSTEM_BLOCKS[key]
     blocks = [role, stand]
     if genre:
@@ -230,6 +237,19 @@ def _user_text(material: str, candidate_block: str, suffix: str = "") -> str:
     块）+ 重试后缀（spec §9.2——固定材料在前、动态候选在末尾分叉）。"""
     return ("# 输入数据\n" + material + "\n\n# 标签列表\n"
             + candidate_block + suffix)
+
+
+def _multimodal_user(material: str, frame_parts: list,
+                     candidate_block: str, suffix: str = "") -> list[dict]:
+    """多模态请求的 user content parts（spec §9.2，与 `_user_text` 并列
+    的三段式形状）：材料 text（# 输入数据）、帧 parts、候选 text（# 标签
+    列表候选块 + 重试后缀）——固定文本与帧尽量进公共前缀。"""
+    return [
+        {"type": "text", "text": "# 输入数据\n" + material},
+        *frame_parts,
+        {"type": "text",
+         "text": "\n\n# 标签列表\n" + candidate_block + suffix},
+    ]
 
 
 # ---- Task 6: relevance 腿（内容级相关性，拍板 §0-3 单次调用跨目录） ----
@@ -338,9 +358,8 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
         # 用量上报（note_usage/note_timing 纯累加自带锁）在内完成；
         # note_batch/resolve 留主线程按切批序合并（快照批序与串行同款）。
         batch_ids = [c.tag_id for c in batch]
-        base = _user_text(
-            material,
-            render_multi_dir_candidate_block(_group_batch_dirs(spec, batch)))
+        candidate_block = render_multi_dir_candidate_block(
+            _group_batch_dirs(spec, batch))
         parsed: list[dict] | None = None
         parse_error: Exception | None = None
         last_raw = ""
@@ -348,8 +367,9 @@ def score_relevance(llm, spec: GenerationSpec, candidates: list,
             request = [
                 {"role": "system", "content": system},
                 {"role": "user",
-                 "content": base + _retry_suffix(attempt, parse_error,
-                                                 batch_ids)},
+                 "content": _user_text(
+                     material, candidate_block,
+                     _retry_suffix(attempt, parse_error, batch_ids))},
             ]
             resp = llm.complete(request, spec.run_id)
             if trace is not None:
@@ -506,12 +526,9 @@ def _evidence_batch_worker(llm, spec: GenerationSpec, leg: str,
         else:
             request = [
                 {"role": "system", "content": system},
-                {"role": "user", "content": [
-                    {"type": "text", "text": "# 输入数据\n" + material},
-                    *frame_parts,
-                    {"type": "text",
-                     "text": "\n\n# 标签列表\n" + candidate_block + suffix},
-                ]},
+                {"role": "user",
+                 "content": _multimodal_user(material, frame_parts,
+                                             candidate_block, suffix)},
             ]
         resp = llm.complete(request, spec.run_id)
         if trace is not None:
@@ -778,7 +795,8 @@ def fuse_sevi(scores: dict[str, int],
 
 
 # ---- Phase 3（场景级/角色级）：帧装配 + 编排层共用引擎与四个包装 ----
-# （材料渲染已迁 materials.py 的 scene_*/character_* 九函数——本模块旧
+# （材料渲染已迁 materials.py——content/scene/character 三族合计九个
+# 材料函数，场景级/角色级腿用其中 scene_*/character_* 六函数——本模块旧
 # scene_*_material/character_*_material/character_line/character_scenes
 # 已随 Task 5 删除，消费者切换口径见模块 docstring。）
 
@@ -857,12 +875,9 @@ def _score_scoped_batch(llm, spec: GenerationSpec, batch: list,
         else:
             request = [
                 {"role": "system", "content": system},
-                {"role": "user", "content": [
-                    {"type": "text", "text": "# 输入数据\n" + material},
-                    *frame_parts,
-                    {"type": "text",
-                     "text": "\n\n# 标签列表\n" + candidate_block + suffix},
-                ]},
+                {"role": "user",
+                 "content": _multimodal_user(material, frame_parts,
+                                             candidate_block, suffix)},
             ]
         resp = llm.complete(request, spec.run_id)
         if trace is not None:

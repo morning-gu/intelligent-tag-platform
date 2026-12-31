@@ -88,6 +88,7 @@ from tagplatform.services.eval.service import (
 )
 from tagplatform.services.eval.closed_ranking import ClosedSample, evaluate_closed
 from tagplatform.capabilities.llm import MockLLMClient
+from tagplatform.services.generation.closed.producer import ClosedTagProducer
 from tagplatform.services.generation.closed.run_config import (
     ClosedRunConfig,
     meta_config,
@@ -2493,6 +2494,58 @@ def test_retry_guard_old_three_group_meta_rejected(eval_setup, tmp_path):
     assert not (_run_dir(service, run_id) / "retries").exists()
     assert meta_path.read_bytes() == before
     assert service.get(run_id).status == "succeeded"
+
+
+def test_retry_guard_prompt_version_mismatch_rejected(eval_setup, tmp_path):
+    """prompt 版本守卫（材料渲染方案终审 Fix）：meta.prompt.version 与
+    当前 producer 口径不一致（v7 旧 run 在部署 v8 后原地重试）→ 显式拒
+    ——混版打分（结转成功片 v7 + 重跑片按当前版本）污染 A/B；守卫在
+    锁外守卫段（评分臂守卫旁、xlsx 指纹之前），早于归档/翻转/meta 改写
+    （retries/ 不存在、meta.json 字节原样、注册表不翻转）。"""
+    service = eval_setup()
+    run_id = _retry_start(service, tmp_path, wait=True)
+    meta_path = _run_dir(service, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["prompt"]["version"] = int(ClosedTagProducer.prompt_version) - 1
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    before = meta_path.read_bytes()
+    with pytest.raises(EvalValidationError, match="prompt 版本不一致"):
+        service.retry(run_id)
+    assert not (_run_dir(service, run_id) / "retries").exists()
+    assert meta_path.read_bytes() == before
+    assert service.get(run_id).status == "succeeded"
+
+
+def test_retry_guard_prompt_version_missing_rejected(eval_setup, tmp_path):
+    """meta 缺 prompt.version 的旧 run（起跑于版本留痕之前）一律拒绝
+    （与「锁外拒绝 legacy」守卫同精神——不做缺省放行），未归档未改写。"""
+    service = eval_setup()
+    run_id = _retry_start(service, tmp_path, wait=True)
+    meta_path = _run_dir(service, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta.pop("prompt")
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    before = meta_path.read_bytes()
+    with pytest.raises(EvalValidationError, match="版本留痕"):
+        service.retry(run_id)
+    assert not (_run_dir(service, run_id) / "retries").exists()
+    assert meta_path.read_bytes() == before
+    assert service.get(run_id).status == "succeeded"
+
+
+def test_retry_prompt_version_current_admitted(eval_setup, tmp_path):
+    """通过线：meta.prompt.version 与当前 producer 口径一致 → 守卫放行，
+    原地重试照常救回失败片（守卫只挡版本漂移，不拦同版重试）。"""
+    first = eval_setup(_RecoverableLLM(fail_tts=["tt0000002"]))
+    run_id = _retry_start(first, tmp_path, wait=True)
+    assert first.get(run_id).failed == 1
+    meta = json.loads((_run_dir(first, run_id) / "meta.json").read_text(
+        encoding="utf-8"))
+    assert meta["prompt"]["version"] == int(ClosedTagProducer.prompt_version)
+    state = eval_setup().retry(run_id, wait=True)
+    assert state.status == "succeeded" and state.failed == 0
 
 
 def test_retry_empty_scope(eval_setup, tmp_path):

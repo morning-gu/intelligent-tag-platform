@@ -203,7 +203,7 @@ SCORER_RETRY_HINT = (
 # 2026-12-29 退役——DIRECT_GOAL/STAND/STAND_HEADER/CONTENT_HEADER/
 # RETRY_HEAD 现为 LLM 召回腿（llm_recall）与 LLM 重排腿（rank_strategies）
 # 的共用文案，与 SCORER_* 同一管理方式；{k} 是唯一占位符。节头锚与
-# 评分腿的锚「# 评分标准」互斥，改文案不得动节头）。
+# 评分腿的标准段锚「评分标准（1-5）：」互斥，改文案不得动节头）。
 DIRECT_STAND_HEADER = "# 选择标准"
 DIRECT_CONTENT_HEADER = "# 影视内容"
 
@@ -395,9 +395,9 @@ CLOSED_ASSEMBLY_NOTE = "\n".join([
     "   input_modalities 档位滤除）；desc/dialogue 证据腿填",
     "   content_desc_material/content_dialogue_material；visual 腿",
     "   text part 用 content_desc_material（场景块给模型 scene_id 供",
-    "   reason 引用）；场景级/角色级腿用 materials.py 的 scene_*/",
-    "   character_* 九函数（人物情绪仅角色级、背景音乐/音频事件仅",
-    "   场景级）。",
+    "   reason 引用）；场景级/角色级腿用其中 scene_*/character_* 六函数",
+    "   （materials.py 的 content/scene/character 三族合计九个材料函数；",
+    "   人物情绪仅角色级、背景音乐/音频事件仅场景级）。",
     "3. 关键帧（visual 腿，帧预算 closed_frame_budget，默认 10，v11 语义）：",
     "   资产帧目录可用时，>0 取按时长降序的前 N 个有帧场景、每场景 1 张",
     "   中帧，多模态 user content 为三段式 parts——材料 text 在前、帧",

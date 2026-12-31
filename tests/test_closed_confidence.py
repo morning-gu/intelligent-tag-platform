@@ -434,8 +434,9 @@ def test_verify_evidence_prompt_structure(session):
     assert "## 评估流程" not in text
     assert "{{" not in text
     # 不复用生成 prompt（closed builds_prompt=True 后 spec.prompt_text 恒
-    # 空串——评分腿契约节头（# 标签列表 等）也不得出现）
-    assert "# 标签列表" not in text and "# 评分标准" not in text
+    # 空串——评分腿契约锚（# 标签列表 节头、评分标准（1-5）： 标准段锚）
+    # 也不得出现）
+    assert "# 标签列表" not in text and "评分标准（1-5）：" not in text
 
 
 def test_verify_evidence_prompt_no_evidence_placeholder(session):
