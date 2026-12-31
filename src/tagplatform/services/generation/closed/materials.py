@@ -2,8 +2,8 @@
 
 只描述影片本身（标题、梗概、人物、场景、场景字段），不含任务指令或
 候选信息（spec §3.1 影片材料与任务上下文分离）；由 Task 5 起闭环
-relevance / evidence 各腿统一从本层取材料（场景级/角色级形态按 spec
-§7/§8 在后续任务扩展）。
+relevance / evidence 各腿统一从本层取材料（角色级形态按 spec §8 在
+后续任务扩展）。
 
 渲染语法（钉死，spec §5/§6）：
 - 头部：`影片标题：《{title}》` + `剧情梗概：{summary}` +（有具名角色时）
@@ -26,6 +26,15 @@ fastapi/sqlalchemy（分层约束同 scorer/mock）。
   氛围/地点 + 台词（输入档位 ∩ 每场景 3 条））；
 - content_desc_material：头 + 全场景块（仅场景描述/氛围/地点）；
 - content_dialogue_material：头 + 全场景块（仅 scene_id + 台词 cap3）。
+
+场景级三腿（Task 2；`当前场景：` 节 + 单场景块，spec §7；字段矩阵
+§4.1——背景音乐/音频事件仅场景级，人物情绪不进场景级）：
+- scene_relevance_material：头 + 单场景块（场景描述/氛围/地点 +
+  背景音乐/音频事件 + 台词（输入档位 ∩ 每场景 3 条））；
+- scene_desc_material：头 + 单场景块（仅场景描述/氛围/地点/背景音乐/
+  音频事件）——无台词；
+- scene_dialogue_material：头 + 单场景块（仅 scene_id + 台词 cap3，
+  不随档位）。
 """
 
 from __future__ import annotations
@@ -33,11 +42,13 @@ from __future__ import annotations
 from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.content import Dialogue, Scene
 from tagplatform.services.generation.assemble import (
-    _MAX_CAST_LINES, _MAX_DIALOGUE_LINES, _modalities_or_full)
+    _MAX_AUDIO_EVENTS, _MAX_CAST_LINES, _MAX_DIALOGUE_LINES,
+    _modalities_or_full)
 from tagplatform.services.generation.base import GenerationSpec
 
 __all__ = ["content_desc_material", "content_dialogue_material",
-           "content_relevance_material"]
+           "content_relevance_material", "scene_desc_material",
+           "scene_dialogue_material", "scene_relevance_material"]
 
 
 def _header_lines(content: ContentJSON) -> list[str]:
@@ -100,17 +111,36 @@ def _scene_dialogue_lines(scene: Scene) -> list[str]:
         for dialogue in scene.dialogues[:_MAX_DIALOGUE_LINES]]
 
 
-def _render_material(content: ContentJSON,
-                     scene_blocks: list[list[str]]) -> str:
-    """头 + 空行 + `场景列表：` 节 + 场景块（块间空行）→ 单字符串。
+def _scene_audio_lines(scene: Scene) -> list[str]:
+    """场景音频字段行（两空格缩进）：背景音乐 + 音频事件单行。
 
-    无场景块时不输出 `场景列表：` 节（空节不输出标题，Review Focus 2
-    的节级口径）；输出无尾随换行。
+    背景音乐/音频事件仅场景级材料使用（字段矩阵 §4.1，内容级/角色级
+    不渲染）；音频事件最多 `_MAX_AUDIO_EVENTS` 条、`、` 连接为单行
+    （assemble 同名上限口径）；空字段整行省略。
+    """
+    lines: list[str] = []
+    if scene.background_music:
+        lines.append(f"  背景音乐：{scene.background_music}")
+    if scene.audio_events:
+        descriptions = [event.description
+                        for event in scene.audio_events[:_MAX_AUDIO_EVENTS]]
+        lines.append("  音频事件：" + "、".join(descriptions))
+    return lines
+
+
+def _render_material(content: ContentJSON,
+                     scene_blocks: list[list[str]], *,
+                     section_title: str = "场景列表：") -> str:
+    """头 + 空行 + 节标题 + 场景块（块间空行）→ 单字符串。
+
+    无场景块时不输出节标题（空节不输出标题，Review Focus 2 的节级
+    口径）；输出无尾随换行。场景级三腿以 `当前场景：` 节标题复用同一
+    结构（spec §7）。
     """
     lines = list(_header_lines(content))
     if scene_blocks:
         lines.append("")
-        lines.append("场景列表：")
+        lines.append(section_title)
         for index, block in enumerate(scene_blocks):
             if index:
                 lines.append("")
@@ -155,3 +185,41 @@ def content_dialogue_material(spec: GenerationSpec) -> str:
     blocks = [[_scene_head(scene)] + _scene_dialogue_lines(scene)
               for scene in spec.content.content.scenes]
     return _render_material(spec.content, blocks)
+
+
+def scene_relevance_material(spec: GenerationSpec, scene: Scene) -> str:
+    """场景级 relevance 材料：头 + `当前场景：` 节 + 单场景块。
+
+    保留较完整的当前场景上下文（spec §7.1）：场景描述/氛围/地点 +
+    背景音乐/音频事件（cap2 单行）+ 台词随输入档位 ∩ 每场景 3 条
+    （spec.input_modalities=None 为全量档含台词）；无人物情绪（字段
+    矩阵 §4.1）；时间范围不渲染。
+    """
+    modalities = _modalities_or_full(spec.input_modalities)
+    block = ([_scene_head(scene)] + _scene_desc_lines(scene)
+             + _scene_audio_lines(scene))
+    if "dialogue" in modalities:
+        block += _scene_dialogue_lines(scene)
+    return _render_material(spec.content, [block], section_title="当前场景：")
+
+
+def scene_desc_material(spec: GenerationSpec, scene: Scene) -> str:
+    """场景级描述证据材料：头 + `当前场景：` 节 + 单场景块（无台词）。
+
+    场景描述/氛围/地点/背景音乐/音频事件——desc 证据腿只看描述性与
+    音频字段，无台词/人物情绪（spec §7.2）；时间范围不渲染。
+    """
+    block = ([_scene_head(scene)] + _scene_desc_lines(scene)
+             + _scene_audio_lines(scene))
+    return _render_material(spec.content, [block], section_title="当前场景：")
+
+
+def scene_dialogue_material(spec: GenerationSpec, scene: Scene) -> str:
+    """场景级台词证据材料：头 + `当前场景：` 节 + 单场景块。
+
+    仅 scene_id + 台词 cap3（spec §7.3）：台词不随输入档位（dialogue
+    证据腿即台词模态，恒渲染，spec §4.4）；不掺场景描述/氛围/地点/
+    背景音乐/音频事件（台词模态独立性）。
+    """
+    block = [_scene_head(scene)] + _scene_dialogue_lines(scene)
+    return _render_material(spec.content, [block], section_title="当前场景：")

@@ -1,4 +1,4 @@
-"""closed materials.py（影片本体材料渲染层）内容级三腿测试。
+"""closed materials.py（影片本体材料渲染层）内容级/场景级三腿测试。
 
 Task 1（spec material-rendering-prompt §5/§6/§4.3）：渲染语法逐字节锁定——
 - 头部：影片标题/剧情梗概/人物列表（cap8、description 空省冒号段、
@@ -10,6 +10,11 @@ Task 1（spec material-rendering-prompt §5/§6/§4.3）：渲染语法逐字节
 - 内容级 dialogue：全场景块仅 scene_id + 台词（cap3、tone 空省括号段；
   不随输入档位）；scene 无台词 → 块只剩 scene_id 一行；
 - 空字段整行省略、空节不输出标题、无尾随换行。
+Task 2（spec §7/§4.1/§4.4）：场景级三腿——`当前场景：` 节 + 单场景块：
+- 场景级 relevance：场景描述/氛围/地点 + 背景音乐/音频事件（cap2 单行、
+  `、` 连接）+ 台词随输入档位 ∩ 每场景 3 条；无人物情绪；
+- 场景级 desc：描述字段 + 音频字段、无台词；
+- 场景级 dialogue：仅 scene_id + 台词 cap3，不随输入档位。
 
 夹具复刻 tests/test_closed_scorer.py:143 的 _content()/_spec()（pydantic
 直建，不依赖 fixtures/content_movie.json），按断言需要加 characters/scenes
@@ -23,7 +28,8 @@ from tagplatform.schemas.content import (
 from tagplatform.services.generation import GenerationPolicy, GenerationSpec
 from tagplatform.services.generation.closed.materials import (
     _dialogue_line, _header_lines, content_desc_material,
-    content_dialogue_material, content_relevance_material)
+    content_dialogue_material, content_relevance_material,
+    scene_desc_material, scene_dialogue_material, scene_relevance_material)
 
 
 def _content(characters=None, scenes=None) -> ContentJSON:
@@ -81,6 +87,18 @@ def _spec(input_modalities=None, content=None) -> GenerationSpec:
         content=content if content is not None else _content(),
         policy=GenerationPolicy(), prompt_text="", run_id="r",
         input_modalities=input_modalities)
+
+
+def _scene_001() -> Scene:
+    """场景级材料目标场景一：_content() 缺省 scene_001（描述 + 背景音乐
+    + 双台词，无氛围/地点/音频事件）。"""
+    return _content().content.scenes[0]
+
+
+def _scene_002() -> Scene:
+    """场景级材料目标场景二：_content() 缺省 scene_002（氛围/地点/音频
+    事件、无台词/背景音乐）。"""
+    return _content().content.scenes[1]
 
 
 def test_content_relevance_material_full_tier():
@@ -147,7 +165,7 @@ def test_content_desc_material():
 def test_content_dialogue_material():
     # 场景块只有 scene_id 与台词（无 场景描述/氛围/地点）；
     # scene_002 无台词 → 块只有 `- scene_id：scene_002` 一行
-    assert content_dialogue_material(_spec()) == (
+    expected = (
         "影片标题：《示例电影》\n"
         "剧情梗概：影片整体剧情摘要\n"
         "人物列表：\n"
@@ -161,6 +179,11 @@ def test_content_dialogue_material():
         "\n"
         "- scene_id：scene_002"
     )
+    assert content_dialogue_material(_spec()) == expected
+    # dialogue 证据腿恒渲染台词——剧情档同样原样输出（档位无关契约，
+    # spec §4.4；Task 1 审查挂起 Minor 补钉）
+    assert content_dialogue_material(
+        _spec(input_modalities={"plot"})) == expected
 
 
 def test_content_relevance_no_scenes_omits_list_section():
@@ -231,3 +254,161 @@ def test_dialogue_cap3_and_tone_omission():
     # 台词行原语契约（Task 2/3 复用）：tone 空省括号段
     assert _dialogue_line(dialogues[0]) == "角色A（愤怒）：第一句"
     assert _dialogue_line(dialogues[1]) == "角色B：第二句"
+
+
+def test_scene_relevance_material():
+    # 场景级 relevance：背景音乐/音频事件入材料，人物情绪不进，台词随档位 cap3
+    assert scene_relevance_material(_spec(), _scene_001()) == (
+        "影片标题：《示例电影》\n"
+        "剧情梗概：影片整体剧情摘要\n"
+        "人物列表：\n"
+        "- 角色A：主角\n"
+        "\n"
+        "当前场景：\n"
+        "- scene_id：scene_001\n"
+        "  场景描述：两名人物在仓库中发生激烈争执\n"
+        "  背景音乐：低沉弦乐\n"
+        "  台词：\n"
+        "  - 角色A（愤怒）：你为什么要背叛我？\n"
+        "  - 角色B：我没有。"
+    )
+    # 音频事件随 relevance 入材料（字段矩阵 §4.1：背景音乐/音频事件仅场景级）；
+    # scene_002 无台词 → 无 `台词：` 节（空节不输出标题）
+    assert scene_relevance_material(_spec(), _scene_002()) == (
+        "影片标题：《示例电影》\n"
+        "剧情梗概：影片整体剧情摘要\n"
+        "人物列表：\n"
+        "- 角色A：主角\n"
+        "\n"
+        "当前场景：\n"
+        "- scene_id：scene_002\n"
+        "  场景描述：角色A独自在雨夜街头徘徊\n"
+        "  氛围：压抑、孤独\n"
+        "  地点：雨夜街头\n"
+        "  音频事件：雨声淅沥"
+    )
+
+
+def test_scene_relevance_material_plot_tier():
+    # 剧情档 {"plot"}：台词节整体消失（档位 ∩ cap3 的滤除侧），
+    # 场景描述/背景音乐照常保留（档位只滤台词行）
+    assert scene_relevance_material(
+        _spec(input_modalities={"plot"}), _scene_001()) == (
+        "影片标题：《示例电影》\n"
+        "剧情梗概：影片整体剧情摘要\n"
+        "人物列表：\n"
+        "- 角色A：主角\n"
+        "\n"
+        "当前场景：\n"
+        "- scene_id：scene_001\n"
+        "  场景描述：两名人物在仓库中发生激烈争执\n"
+        "  背景音乐：低沉弦乐"
+    )
+
+
+def test_scene_desc_material():
+    # 场景级 desc：全量档也无台词——场景描述/氛围/地点/音频事件
+    # （scene_002 无背景音乐 → 整行省略）
+    assert scene_desc_material(_spec(), _scene_002()) == (
+        "影片标题：《示例电影》\n"
+        "剧情梗概：影片整体剧情摘要\n"
+        "人物列表：\n"
+        "- 角色A：主角\n"
+        "\n"
+        "当前场景：\n"
+        "- scene_id：scene_002\n"
+        "  场景描述：角色A独自在雨夜街头徘徊\n"
+        "  氛围：压抑、孤独\n"
+        "  地点：雨夜街头\n"
+        "  音频事件：雨声淅沥"
+    )
+    # 3 条音频事件 → 恰 2 条 `、` 连接单行（assemble._MAX_AUDIO_EVENTS 口径）；
+    # 背景音乐行渲染在音频事件之前（§7 字段顺序）
+    scene = Scene(
+        scene_id="scene_002",
+        time_range=TimeRange(start_ms=200000, end_ms=260000),
+        description="角色A独自在雨夜街头徘徊",
+        emotions=["压抑", "孤独"],
+        location="雨夜街头",
+        background_music="低沉弦乐",
+        audio_events=[
+            AudioEvent(event_type="ambient", description="雨声淅沥",
+                       start_ms=200000, end_ms=260000),
+            AudioEvent(event_type="thunder", description="闷雷滚动",
+                       start_ms=210000, end_ms=220000),
+            AudioEvent(event_type="footstep", description="第三条被上限截掉",
+                       start_ms=220000, end_ms=230000),
+        ],
+    )
+    assert scene_desc_material(_spec(), scene) == (
+        "影片标题：《示例电影》\n"
+        "剧情梗概：影片整体剧情摘要\n"
+        "人物列表：\n"
+        "- 角色A：主角\n"
+        "\n"
+        "当前场景：\n"
+        "- scene_id：scene_002\n"
+        "  场景描述：角色A独自在雨夜街头徘徊\n"
+        "  氛围：压抑、孤独\n"
+        "  地点：雨夜街头\n"
+        "  背景音乐：低沉弦乐\n"
+        "  音频事件：雨声淅沥、闷雷滚动"
+    )
+
+
+def test_scene_dialogue_material():
+    # 场景级 dialogue 证据腿：块仅 scene_id + 台词（场景描述/氛围/地点/
+    # 背景音乐/音频事件一律不进台词证据材料）
+    expected = (
+        "影片标题：《示例电影》\n"
+        "剧情梗概：影片整体剧情摘要\n"
+        "人物列表：\n"
+        "- 角色A：主角\n"
+        "\n"
+        "当前场景：\n"
+        "- scene_id：scene_001\n"
+        "  台词：\n"
+        "  - 角色A（愤怒）：你为什么要背叛我？\n"
+        "  - 角色B：我没有。"
+    )
+    assert scene_dialogue_material(_spec(), _scene_001()) == expected
+    # 台词不随输入档位——dialogue 证据腿即台词模态，恒渲染（spec §4.4）
+    assert scene_dialogue_material(
+        _spec(input_modalities={"plot"}), _scene_001()) == expected
+    # scene_002 无台词 → 块只剩 `- scene_id：scene_002` 一行（空节不输出标题）
+    assert scene_dialogue_material(_spec(), _scene_002()) == (
+        "影片标题：《示例电影》\n"
+        "剧情梗概：影片整体剧情摘要\n"
+        "人物列表：\n"
+        "- 角色A：主角\n"
+        "\n"
+        "当前场景：\n"
+        "- scene_id：scene_002"
+    )
+    # 台词恒为 cap3（与内容级同一 `_scene_dialogue_lines` 原语）
+    dialogues = [
+        Dialogue(speaker="角色A", text="第一句", start_ms=0, end_ms=1000,
+                 emotion=DialogueEmotion(text_emotion="愤怒")),
+        Dialogue(speaker="角色B", text="第二句", start_ms=1000, end_ms=2000),
+        Dialogue(speaker="角色A", text="第三句", start_ms=2000, end_ms=3000,
+                 emotion=DialogueEmotion(text_emotion="平静")),
+        Dialogue(speaker="角色B", text="第四句被上限截掉", start_ms=3000,
+                 end_ms=4000, emotion=DialogueEmotion(text_emotion="喜悦")),
+    ]
+    scene = Scene(scene_id="scene_001",
+                  time_range=TimeRange(start_ms=0, end_ms=4000),
+                  description="四句对白戏", dialogues=dialogues)
+    assert scene_dialogue_material(_spec(content=_content(scenes=[scene])),
+                                   scene) == (
+        "影片标题：《示例电影》\n"
+        "剧情梗概：影片整体剧情摘要\n"
+        "人物列表：\n"
+        "- 角色A：主角\n"
+        "\n"
+        "当前场景：\n"
+        "- scene_id：scene_001\n"
+        "  台词：\n"
+        "  - 角色A（愤怒）：第一句\n"
+        "  - 角色B：第二句\n"
+        "  - 角色A（平静）：第三句"
+    )
