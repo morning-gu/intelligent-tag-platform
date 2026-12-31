@@ -343,6 +343,28 @@ def _tag_definition(spec: GenerationSpec, tag: ProducedTag):
         spec.library and tag.tag_id) else None
 
 
+def _sevi_plan(
+    spec: GenerationSpec,
+    cfg: ClosedRunConfig,
+) -> tuple[list[str], dict[str, float]]:
+    """Ccons 重评的启用腿集与腿权重（与 producer 生成时同源判据）。
+
+    desc/dialogue 恒启用、visual 按 `_visual_leg_on`（同一判据同一权重
+    cfg.scorer_evi_weights，Review Focus 2）。串行重评与并行拍平共用
+    （2027-01 置信度全并行：腿集/权重一份计划两路消费）。producer 走
+    函数内延迟 import（既有 `_resolve_frame_parts` 先例——本模块顶层
+    反向 import 属非必要依赖，延迟即零风险）。
+    """
+    from tagplatform.services.generation.closed.producer import _visual_leg_on
+    legs = ["desc", "dialogue"]
+    if _visual_leg_on(cfg, spec):
+        legs.append("visual")
+    weights = {"desc": cfg.scorer_evi_weights[0],
+               "dialogue": cfg.scorer_evi_weights[1],
+               "visual": cfg.scorer_evi_weights[2]}
+    return legs, weights
+
+
 def _reconsistency_sevi(
     spec: GenerationSpec,
     tag: ProducedTag,
@@ -361,21 +383,14 @@ def _reconsistency_sevi(
     [Sevi_2, Sevi_3]（第 1 次为原判定 tag.confidence，不在此重调——与
     旧 Ccons 语义一致）。
 
-    失败抛错由上层降级（原分补位）。scorer/producer 走函数内延迟 import
-    （既有 `_resolve_frame_parts` 先例——producer 顶层 import scorer，
-    本模块顶层反向 import 属非必要依赖，延迟即零风险）。
+    失败抛错由上层降级（原分补位）。腿集/权重经 `_sevi_plan` 共享；
+    scorer 走函数内延迟 import（同 `_resolve_frame_parts` 先例）。
     """
-    from tagplatform.services.generation.closed.producer import _visual_leg_on
     from tagplatform.services.generation.closed.scorer import (
         fuse_sevi,
         score_evidence,
     )
-    legs = ["desc", "dialogue"]
-    if _visual_leg_on(cfg, spec):
-        legs.append("visual")
-    weights = {"desc": cfg.scorer_evi_weights[0],
-               "dialogue": cfg.scorer_evi_weights[1],
-               "visual": cfg.scorer_evi_weights[2]}
+    legs, weights = _sevi_plan(spec, cfg)
     single = [{"tag_id": tag.tag_id}]
     scores: list[float] = []
     for round_index in (2, 3):
@@ -647,32 +662,21 @@ def apply_confidence(
             _resolve_frame_parts,
         )
         frame_parts = _resolve_frame_parts(spec)
-        # 逐标签并行（2027-01 全并行拍板）：标签间零共享可变状态（各
-        # 标签独立三分量、LLM 调用无序、trace 经用量代理自带锁），
-        # inner_concurrency ≤1 或单标签走串行路径（与旧实现逐字节同
-        # 口径）；否则标签级线程池，与 producer._score_mount_pools 的
-        # 锚点池同款——取消 ContextVar 经逐 job copy_context() 传播，
-        # 结果按提交序合并（报告渲染顺序不变），首异常取消未启动
-        # job 后重抛（被本函数外层降级红线捕获 → 返回 []，与串行
-        # 语义一致）
+        # 全 confidence 并行（2027-01 拍板拍平）：LLM 调用全部拍平进
+        # 单池——作业 = 每标签 × 重评轮(2,3) × 启用腿的单次
+        # score_evidence + 每标签一次 Cver 核验，共享 inner_concurrency
+        # 窗口（与 producer._score_mount_pools 同款模板：取消 ContextVar
+        # 经逐 job copy_context() 传播，结果按提交序合并，首异常取消
+        # 未启动 job 后重抛——被本函数外层降级红线捕获 → 返回 []，与
+        # 串行语义一致）。inner_concurrency ≤1 或单标签走串行路径（与
+        # 旧实现逐字节同口径——单标签用例零漂移）。
         if cfg.inner_concurrency <= 1 or len(tags) == 1:
             results = [_compute_for_tag(
                 tag, spec, llm, cfg, weights, b, j, frame_parts)
                 for tag in tags]
         else:
-            with ThreadPoolExecutor(
-                    max_workers=cfg.inner_concurrency) as pool:
-                futures = [
-                    pool.submit(contextvars.copy_context().run,
-                                _compute_for_tag, tag, spec, llm, cfg,
-                                weights, b, j, frame_parts)
-                    for tag in tags]
-                try:
-                    results = [future.result() for future in futures]
-                except BaseException:
-                    for future in futures:
-                        future.cancel()
-                    raise
+            results = _compute_tags_parallel(
+                tags, spec, llm, cfg, b, j, frame_parts)
         _finalize(results, weights)
         for tag, result in zip(tags, results):
             if result.c_raw is not None:
@@ -705,41 +709,80 @@ def _compute_for_tag(
     j: float,
     frame_parts: list[dict],
 ) -> TagConfidence:
-    """单标签三分量计算（内部各分量独立降级）。
+    """串行路径的单标签三分量计算（内部各分量独立降级）。
 
     cfg 为 resolved 快照：Ccons 重评读 cfg.scorer_evi_weights（v5 证据腿
     权重，_reconsistency_sevi 内消费），Cmod 的 j 与 Craw 的 w/b 经调用
-    方从同一 cfg 展平传入（报告渲染需要标量）。
+    方从同一 cfg 展平传入（报告渲染需要标量）。LLM 调用在本函数内联
+    （单标签/inner_concurrency ≤1 走此路），三分量收口组装经
+    `_assemble_result` 与并行拍平路径共享——两条路数学逐位一致。
+    """
+    re_exc: Exception | None = None
+    re_scores: list[float] | None = None
+    try:
+        re_scores = _reconsistency_sevi(spec, tag, llm, cfg)
+    except Exception as exc:  # noqa: BLE001 —— 重评失败 → 原分补位
+        re_exc = exc
+    ver_exc: Exception | None = None
+    verdicts: dict[str, ModalityVerdict] | None = None
+    try:
+        verdicts = _verify_evidence(spec, tag, llm, frame_parts)
+    except Exception as exc:  # noqa: BLE001 —— 核验失败 → 0.5 占位
+        ver_exc = exc
+    return _assemble_result(tag, b, j, re_exc, re_scores,
+                             ver_exc, verdicts)
+
+
+def _assemble_result(
+    tag: ProducedTag,
+    b: float,
+    j: float,
+    re_exc: Exception | None,
+    re_scores: list[float] | None,
+    ver_exc: Exception | None,
+    verdicts: dict[str, ModalityVerdict] | None,
+) -> TagConfidence:
+    """单标签三分量收口组装（串行 `_compute_for_tag` 与并行拍平
+    `_compute_tags_parallel` 共享，数学与旧串行实现逐位一致）。
+
+    re_exc/ver_exc 非 None 即对应分量走降级分支（与旧实现的 except
+    分支同语义：Ccons → 原分补位 [base]*3 + partial，Cver → 0.5 占位
+    + partial）；re_scores 仅在 re_exc is None 时有效（[Sevi_2, Sevi_3]，
+    第 1 次原判定在 base）。
     """
     result = TagConfidence(
         tag_name=tag.tag_name, tag_id=tag.tag_id)
     # ---- Ccons ----
     base_sevi = tag.confidence if tag.confidence is not None else 0.5
-    try:
-        re_scores = _reconsistency_sevi(spec, tag, llm, cfg)
-        result.sevi_scores = [base_sevi] + re_scores
-    except Exception as exc:  # noqa: BLE001 —— 重评失败 → 原分补位
+    if re_exc is not None:
         logger.warning("标签 %s Ccons 重评失败（原分补位）：%s",
-                       tag.tag_name, exc)
+                       tag.tag_name, re_exc)
         result.sevi_scores = [base_sevi, base_sevi, base_sevi]
         result.cons_partial = True
+    else:
+        result.sevi_scores = [base_sevi] + list(re_scores)
     mean = sum(result.sevi_scores) / len(result.sevi_scores)
     variance = sum((s - mean) ** 2 for s in result.sevi_scores) / len(
         result.sevi_scores)
     result.variance = variance
     result.c_cons = math.exp(-variance / b)
     # ---- Cver ----
-    try:
-        verdicts = _verify_evidence(spec, tag, llm, frame_parts)
-        c_ver, ver_weights = _compute_c_ver(verdicts)
-        result.verify_score = verdicts
-        result.ver_weights = ver_weights
-        result.c_ver = c_ver
-    except Exception as exc:  # noqa: BLE001 —— 核验失败 → 0.5 占位
+    if ver_exc is not None:
         logger.warning("标签 %s Cver 核验失败（0.5 占位）：%s",
-                       tag.tag_name, exc)
+                       tag.tag_name, ver_exc)
         result.c_ver = 0.5
         result.ver_partial = True
+    else:
+        try:
+            c_ver, ver_weights = _compute_c_ver(verdicts)
+            result.verify_score = verdicts
+            result.ver_weights = ver_weights
+            result.c_ver = c_ver
+        except Exception as exc:  # noqa: BLE001 —— 核验/解析失败 → 0.5 占位
+            logger.warning("标签 %s Cver 核验失败（0.5 占位）：%s",
+                           tag.tag_name, exc)
+            result.c_ver = 0.5
+            result.ver_partial = True
     # ---- Cmod ----
     # 键集感知守卫（终审 Important 1）：_compute_c_mod 硬编码
     # content/scene/frame 三键下标，旧 len>=3 守卫拦不住 v5 词表
@@ -763,6 +806,133 @@ def _compute_for_tag(
         result.c_mod = 0.5
         result.mod_partial = True
     return result
+
+
+def _score_leg_job(
+    spec: GenerationSpec,
+    llm,
+    tag_id: str,
+    leg: str,
+    cfg: ClosedRunConfig,
+):
+    """拍平路径的单腿重评作业（单标签槽 → 单批 → 恰 1 次 LLM 调用）。
+
+    Exception 按值返回（主线程按标签归组降级——任一作业失败即整标签
+    Ccons 原分补位，与串行 `_reconsistency_sevi` 抛错同语义）；
+    BaseException（取消传播等）不捕获 → future.result() 重抛 → 池
+    模板取消未启动作业后上抛（apply_confidence 外层 except Exception
+    放行——取消优先于降级红线）。
+    """
+    from tagplatform.services.generation.closed.scorer import score_evidence
+    try:
+        verdicts = score_evidence(
+            llm, spec, [{"tag_id": tag_id}], leg, cfg, None)
+        return verdicts[0]["score"]
+    except Exception as exc:  # noqa: BLE001 —— 异常按值返回，主线程降级
+        return exc
+
+
+def _verify_job(
+    spec: GenerationSpec,
+    tag: ProducedTag,
+    llm,
+    frame_parts: list[dict],
+):
+    """拍平路径的 Cver 核验作业（单次 `_verify_evidence` 调用）。
+
+    Exception 按值返回（主线程降级 0.5 + partial）；BaseException 不
+    捕获（取消传播，口径同 `_score_leg_job`）。
+    """
+    try:
+        return _verify_evidence(spec, tag, llm, frame_parts)
+    except Exception as exc:  # noqa: BLE001 —— 异常按值返回，主线程降级
+        return exc
+
+
+def _compute_tags_parallel(
+    tags: list[ProducedTag],
+    spec: GenerationSpec,
+    llm,
+    cfg: ClosedRunConfig,
+    b: float,
+    j: float,
+    frame_parts: list[dict],
+) -> list[TagConfidence]:
+    """全并行拍平：置信度环节全部 LLM 调用进单池（apply_confidence
+    并行分支，2027-01 全并行拍板）。
+
+    旧实现的池深受标签内串行链钳制：每标签 2 轮 × 2-3 腿重评 + 1 核验
+    共 5-7 次调用按序跑，标签数少时 inner_concurrency 窗口吃不满
+    （b9f2 审计：185 次调用排队浪费 ~268s）。拍平后作业粒度 = 单次
+    LLM 调用，作业 = 标签 × 轮(2,3) × 腿 + 标签 × 核验，全部进同一
+    inner_concurrency 池（与 producer._score_mount_pools /
+    scorer.score_evidence_legs 的扁平清单模板同款：取消 ContextVar
+    经逐 job copy_context() 传播，结果按提交序合并，BaseException
+    取消未启动 job 后重抛）。
+
+    收口在主线程：腿分按 `_sevi_plan` 固定腿序组装后 fuse_sevi——
+    浮点求和序与串行逐位一致（parallel_matches_serial 红线是精确
+    相等，非 approx）；作业异常按标签归组降级，三分量数学经
+    `_assemble_result` 与串行路径共享。
+    """
+    from tagplatform.services.generation.closed.scorer import fuse_sevi
+    legs, leg_weights = _sevi_plan(spec, cfg)
+    # 扁平作业清单：(tag_index, round, leg)；核验作业轮位/腿位均 None
+    # （与重评作业键不冲突）。提交序 = 标签序内轮序腿序 + 核验，
+    # 收口按同一序 → 报告行序不变
+    jobs: list[tuple[int, int | None, str | None]] = []
+    for tag_index in range(len(tags)):
+        for round_index in (2, 3):
+            for leg in legs:
+                jobs.append((tag_index, round_index, leg))
+        jobs.append((tag_index, None, None))
+    with ThreadPoolExecutor(max_workers=cfg.inner_concurrency) as pool:
+        futures = []
+        for tag_index, round_index, leg in jobs:
+            if leg is not None:
+                futures.append(pool.submit(
+                    contextvars.copy_context().run, _score_leg_job,
+                    spec, llm, tags[tag_index].tag_id, leg, cfg))
+            else:
+                futures.append(pool.submit(
+                    contextvars.copy_context().run, _verify_job,
+                    spec, tags[tag_index], llm, frame_parts))
+        try:
+            outcomes = [future.result() for future in futures]
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
+    by_job = dict(zip(jobs, outcomes))
+    # 收口：按标签序组装（提交序）；腿分固定腿序组装 → fuse_sevi
+    results: list[TagConfidence] = []
+    for tag_index, tag in enumerate(tags):
+        re_exc: Exception | None = None
+        re_scores: list[float] = []
+        for round_index in (2, 3):
+            leg_scores: dict[str, float] = {}
+            for leg in legs:
+                outcome = by_job[(tag_index, round_index, leg)]
+                if isinstance(outcome, Exception):
+                    re_exc = outcome
+                    break
+                leg_scores[leg] = outcome
+            if re_exc is not None:
+                break
+            try:
+                re_scores.append(fuse_sevi(leg_scores, leg_weights))
+            except Exception as exc:  # noqa: BLE001 —— 与串行重评内 fuse 抛错同降级
+                re_exc = exc
+                break
+        ver_outcome = by_job[(tag_index, None, None)]
+        ver_exc = (ver_outcome if isinstance(ver_outcome, Exception)
+                   else None)
+        verdicts = None if ver_exc is not None else ver_outcome
+        results.append(_assemble_result(
+            tag, b, j, re_exc,
+            re_scores if re_exc is None else None,
+            ver_exc, verdicts))
+    return results
 
 
 def _finalize(results: list[TagConfidence],

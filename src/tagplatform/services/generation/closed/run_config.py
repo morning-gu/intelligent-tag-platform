@@ -284,7 +284,8 @@ class ClosedRunConfig:
     # 片内锚点级并发（闭环片内并发 2026-12）：场景/角色锚点并行打分的
     # 最大工作数；1 = 串行零漂移。生产链 from_settings 读 settings 现值，
     # 评测链 resolve_eval_config 组内可覆盖（ranking 组 inner_concurrency
-    # 键），v1 旧 meta 缺该键读侧 .get 兜底缺省 4。
+    # 键），v1 旧 meta 缺该键读侧 .get 兜底缺省 4。>1 时挂载池两段式
+    # 并发（producer v20）：先全锚点 relevance，再 (锚点×证据腿) 批作业。
     inner_concurrency: int = 4
 
 
