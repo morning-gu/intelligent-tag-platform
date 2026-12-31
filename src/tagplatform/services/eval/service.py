@@ -126,6 +126,7 @@ from tagplatform.services.generation.assemble import (
     load_assembly_context,
 )
 from tagplatform.services.generation.closed.confidence import apply_confidence
+from tagplatform.services.generation.closed.producer import ClosedTagProducer
 from tagplatform.services.generation.closed.run_config import (
     ClosedRunConfig,
     config_from_meta,
@@ -710,11 +711,11 @@ class ClosedEvalService:
             gt_sha8 = ""
         # meta 口径沿用 DB 版本机制时代的整数语义（既有契约 version=1）：
         # 单一来源仍是 producer 协议声明（字符串留痕口径），消费方转 int。
-        # producer 单臂 v7（2026-12-16 Phase 5），无帧档不再是独立模板
-        # 版本——v5 腿自带档位裁剪（relevance 材料按 input_modalities
-        # 滤台词、visual 按权重与档位缺席）；不落 producer 类属性之外
-        # 的档位分支（全量档版本随契约演进）。直选版本分支已随
-        # 2026-12-29 退役删除——恒整数版本号。
+        # producer 单臂口径恒以 producer.prompt_version 单一事实源为准，
+        # 无帧档不再是独立模板版本——v5 腿自带档位裁剪（relevance 材料
+        # 按 input_modalities 滤台词、visual 按权重与档位缺席）；不落
+        # producer 类属性之外的档位分支（全量档版本随契约演进）。直选
+        # 版本分支已随 2026-12-29 退役删除——恒整数版本号。
         prompt_version = int(context.producer.prompt_version)
 
         # cap 准入 + 注册（同一锁内原子完成：并发 start 的合计判定不撕裂）。
@@ -862,7 +863,9 @@ class ClosedEvalService:
         守卫 → 行集 → 重试集），锁内终判 + cap + 翻转（原子防双开；
         注册表无而 meta.status=running = 崩溃残留，放行）。锁外守卫含
         评分臂守卫（Phase 5，2026-12-16）：legacy meta（scorer 组缺失
-        或臂值非 "v5"）显式拒——早于任何归档/翻转/meta 改写。入场动作：
+        或臂值非 "v5"）显式拒；及 prompt 版本守卫（材料渲染方案终审
+        2026-12-31）：meta.prompt.version 与当前 producer 口径不一致或
+        缺 version 一律拒——两者均早于任何归档/翻转/meta 改写。入场动作：
         归档旧正典（retries/attempt-N——审计留痕 + 读侧文件门控自动切
         live）→ meta 覆写（status=running + retries 条目；崩溃可被历史
         扫描标 interrupted 的既有恢复语义接住）→ live 播种 ok 行 →
@@ -921,6 +924,24 @@ class ClosedEvalService:
             raise EvalValidationError(
                 "该 run 是已退役的 legacy 评分臂产物，原地重试不再支持——"
                 "请以 v5 臂重跑全量评测")
+        # prompt 版本守卫（材料渲染方案终审 Fix，2026-12-31）：meta.prompt.
+        # version 与当前 producer 口径（ClosedTagProducer.prompt_version
+        # 单一事实源）不一致 → 拒——原地重试按当前版本重跑重试片、成功片
+        # 结转旧版产物，混版打分污染 A/B。meta 缺 prompt.version 的旧 run
+        # （起跑于版本留痕之前）一律拒绝（与「锁外拒绝 legacy」守卫同
+        # 精神，不做缺省放行）。位置在评分臂守卫旁（锁外守卫段、xlsx
+        # 指纹之前），早于锁内翻转与归档：拒绝时不留半归档残留。
+        prompt_meta = meta.get("prompt")
+        meta_version = (prompt_meta.get("version")
+                        if isinstance(prompt_meta, dict) else None)
+        current_version = int(ClosedTagProducer.prompt_version)
+        if meta_version != current_version:
+            shown = (f"v{meta_version}" if meta_version is not None
+                     else "无版本留痕")
+            raise EvalValidationError(
+                "run 起跑于版本留痕之前或 prompt 版本不一致"
+                f"（meta {shown} vs 当前 v{current_version}），拒绝原地"
+                "重试——请以当前 prompt 版本重跑全量评测")
         try:
             xlsx_bytes = Path(xlsx_path).read_bytes()
         except OSError:

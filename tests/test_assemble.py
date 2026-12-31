@@ -149,9 +149,10 @@ def test_snapshot_isolation_after_db_change(content_fixture):
 
 def test_closed_mode_skips_template(content_fixture):
     """closed 模式（Phase 5 起 builds_prompt=True）：两级都是空 prompt 文本
-    ——v5 腿在 scorer.py 内经 SCORER_TEMPLATE_TEXT 五槽自拼，装配层不再
-    渲染 closed 模板（原「模板渲染」测试的 v5 语义迁移；口径版本从
-    producer 协议声明派生，meta 的整数口径在消费方转 int）。"""
+    ——评分腿在 scorer.py 内按 system/user 消息结构自拼（五槽模板已随
+    材料渲染方案 Task 6 退役删除），装配层不再渲染 closed 模板（原「模板
+    渲染」测试的语义迁移；口径版本从 producer 协议声明派生，meta 的整数
+    口径在消费方转 int）。"""
     context = load_assembly_context("closed")
     assert context.library is not None
     assert context.producer.builds_prompt is True
@@ -159,7 +160,7 @@ def test_closed_mode_skips_template(content_fixture):
     spec = build_spec(context, content=content_fixture, task_id="t1",
                       asset_id="a1", run_id="r1")
     assert spec.prompt_text == ""
-    assert int(context.producer.prompt_version) == 7
+    assert int(context.producer.prompt_version) == 8
 
 
 def test_policy_json_override(content_fixture):

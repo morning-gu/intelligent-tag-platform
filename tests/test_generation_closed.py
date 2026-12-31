@@ -56,6 +56,7 @@ from tagplatform.services.tags.library import (
     try_load_library,
 )
 from tagplatform.capabilities.llm.client import LLMResponse
+from tagplatform.capabilities.llm.mock import _extract_text
 from tagplatform.services.generation.closed.parse import LLMParseError
 from tagplatform.settings import Settings
 from tests.library_fixture import library_root, write_library
@@ -477,13 +478,15 @@ def test_closed_selection_invalid_dir_loses_guarantee(session, content_fixture,
 
 
 def _tags_by_dir(prompt: str) -> dict[str, list[str]]:
-    """v5 判定 prompt「# 标签列表」节 → {dir_id: [tag_id, ...]}。
+    """判定 prompt「# 标签列表」节 → {dir_id: [tag_id, ...]}。
 
     多目录候选块（render_multi_dir_candidate_block）：目录头行（目录：X）
-    分组、其后的 tag 行归属该目录——v5 单次调用覆盖跨目录候选，预算裁剪
-    的可观察面从「每目录一个 prompt」变为「prompt 候选块内的目录分组」。
+    分组、其后的 tag 行归属该目录——评分腿单次调用覆盖跨目录候选，预算
+    裁剪的可观察面 =「prompt 候选块内的目录分组」。prompt 为
+    _extract_text 拼接的全文（system+user——材料渲染方案 Task 5 起候选
+    块在 user 末尾，无结束节头）。
     """
-    section = prompt.partition("# 标签列表")[2].partition("# 输入数据")[0]
+    section = prompt.partition("# 标签列表")[2]
     by_dir: dict[str, list[str]] = {}
     current: str | None = None
     for line in section.splitlines():
@@ -525,7 +528,7 @@ def test_closed_produce_per_dir_budget_trims_candidates(session, content_fixture
 
     class _SpyLLM(MOCK_LLM.__class__):
         def complete(self, messages, run_id, json_mode=True):
-            calls.append(messages[0]["content"])
+            calls.append(_extract_text(messages))
             return super().complete(messages, run_id)
 
     ClosedTagProducer().produce(spec, _SpyLLM(), MOCK_EMBEDDER)
@@ -537,8 +540,8 @@ def test_closed_produce_per_dir_budget_trims_candidates(session, content_fixture
         embed_content_texts(content_fixture), top_k=99)
     prompts_by_dir: dict[str, set[str]] = {}
     for prompt in calls:
-        # 只取 relevance 腿 prompt（goal 节无「证据的充分程度」腿判别锚）
-        if "证据的充分程度" in prompt.partition("# 评分标准")[0]:
+        # 只取 relevance 腿 prompt（system 角色段无「仅根据」证据腿判别锚）
+        if "仅根据" in prompt.partition("评分标准（1-5）：")[0]:
             continue
         for dir_id, member_ids in _tags_by_dir(prompt).items():
             prompts_by_dir.setdefault(dir_id, set()).update(member_ids)
@@ -602,8 +605,8 @@ class _JudgmentSpy:
 
     def complete(self, messages, run_id, json_mode=True):
         prompt = messages[0]["content"]
-        if not prompt.startswith("## 影片基调标签自由生成"):
-            self.judge_calls.append(prompt)
+        if not str(prompt).startswith("## 影片基调标签自由生成"):
+            self.judge_calls.append(_extract_text(messages))
         return self._inner.complete(messages, run_id)
 
 
@@ -675,19 +678,19 @@ def _build_spec(session: Session, content_fixture, run_id: str,
 
 
 def _v5_scripted_items(text: str, responses: dict) -> list[dict]:
-    """v5 平契约回放：按腿分流取分，逐候选行产出 {tag_id, score, reason}。
+    """平契约回放：按腿分流取分，逐候选行产出 {tag_id, score, reason}。
 
-    腿判别复刻 MockLLM 模式 D 的锚（goal 节含「证据的充分程度」→ 证据
-    腿）；候选行从「# 标签列表」节解析（v5 多目录候选块，行格式与 v4
-    候选块同款）。responses：{tag_id: (rel, evi)}——relevance 腿回放
-    rel 分、证据腿回放 evi 分（desc/dialogue 两腿同分 → Sevi 期望值
-    (evi−1)/4 直算）；不在表内的候选回放 (1, 1)（门控外——v5 完整性
-    契约要求全量打分，桩恒覆盖 prompt 全部候选行）。reason 引
-    scene_001（fixture 唯一场景；score>=3 引真实场景的 mock 镜像——
-    extract_evidence 据此产出证据条目）。
+    腿判别复刻 MockLLM 模式 D 的锚（system 角色段含「仅根据」→ 证据腿，
+    材料渲染方案 Task 5 消息结构）；候选行从「# 标签列表」节解析（多目录
+    候选块，行格式与 v4 候选块同款）。responses：{tag_id: (rel, evi)}
+    ——relevance 腿回放 rel 分、证据腿回放 evi 分（desc/dialogue 两腿同
+    分 → Sevi 期望值 (evi−1)/4 直算）；不在表内的候选回放 (1, 1)（门控
+    外——完整性契约要求全量打分，桩恒覆盖 prompt 全部候选行）。reason
+    引 scene_001（fixture 唯一场景；score>=3 引真实场景的 mock 镜像
+    ——extract_evidence 据此产出证据条目）。
     """
-    evidence_leg = "证据的充分程度" in text.partition("# 评分标准")[0]
-    section = text.partition("# 标签列表")[2].partition("# 输入数据")[0]
+    evidence_leg = "仅根据" in text.partition("评分标准（1-5）：")[0]
+    section = text.partition("# 标签列表")[2]
     items = []
     for tag_id, _name in _BLOCK_TAG_RE.findall(section):
         rel, evi = responses.get(tag_id, (1, 1))
@@ -700,12 +703,14 @@ def _v5_scripted_items(text: str, responses: dict) -> list[dict]:
 
 
 class _ScriptedLLM:
-    """v5 平契约回放桩（Phase 5：produce 恒走多腿，判定形态唯一）：
+    """平契约回放桩（Phase 5：produce 恒走多腿，判定形态唯一）：
     按腿分流回放 responses（{tag_id: (rel, evi)}）。
 
     relevance 腿回放 rel 分、证据腿（desc/dialogue 同分）回放 evi 分。
     原 v4 按目录组路由的形态（候选块目录行 → dir_id → 组响应）随
-    legacy 臂退役——v5 单次调用覆盖跨目录候选，路由键只能是 tag_id。
+    legacy 臂退役——单次调用覆盖跨目录候选，路由键只能是 tag_id。
+    判定消息取 _extract_text 全文（材料渲染方案 Task 5 起
+    [system, user] 两消息——腿判别锚在 system 角色段）。
     """
 
     def __init__(self, responses: dict[str, tuple[int, int]]):
@@ -714,7 +719,7 @@ class _ScriptedLLM:
     def complete(self, messages, run_id, json_mode=True):
         return LLMResponse(
             content=json.dumps(
-                {"tags": _v5_scripted_items(messages[0]["content"],
+                {"tags": _v5_scripted_items(_extract_text(messages),
                                             self._responses)},
                 ensure_ascii=False),
             usage={}, raw={}, ok=True)
@@ -937,7 +942,7 @@ def test_closed_produce_skips_source_dir(dir_type, session, content_fixture,
 
     class _SpyLLM(MOCK_LLM.__class__):
         def complete(self, messages, run_id, json_mode=True):
-            calls.append(messages[0]["content"])
+            calls.append(_extract_text(messages))
             return super().complete(messages, run_id)
 
     out = ClosedTagProducer().produce(spec, _SpyLLM(), MOCK_EMBEDDER)
@@ -1251,7 +1256,7 @@ class _GenScriptedLLM:
 
     def complete(self, messages, run_id, json_mode=True):
         prompt = messages[0]["content"]
-        if prompt.startswith("## 影片基调标签自由生成"):
+        if str(prompt).startswith("## 影片基调标签自由生成"):
             self.gen_calls.append(prompt)
             if self._raw_output is not None:
                 content = self._raw_output
@@ -1267,7 +1272,8 @@ class _GenScriptedLLM:
                 usage={}, raw={}, ok=True)
         return LLMResponse(
             content=json.dumps(
-                {"tags": _v5_scripted_items(prompt, self._responses)},
+                {"tags": _v5_scripted_items(_extract_text(messages),
+                                            self._responses)},
                 ensure_ascii=False),
             usage={}, raw={}, ok=True)
 
@@ -1824,17 +1830,15 @@ def _produce_v5_with_mock(session, content_fixture, n_candidates=8,
 
 
 class _CallLogLLM:
-    """记录每次调用 prompt 的 LLM 包装（v5 腿级调用面断言）。"""
+    """记录每次调用 prompt 全文的 LLM 包装（腿级调用面断言；全文 =
+    _extract_text 拼接——评分腿消息是 [system, user] 两消息）。"""
 
     def __init__(self, inner):
         self._inner = inner
         self.prompts: list[str] = []
 
     def complete(self, messages, run_id, json_mode=True):
-        content = messages[0]["content"]
-        self.prompts.append(content if isinstance(content, str)
-                            else "\n".join(part.get("text", "")
-                                           for part in content))
+        self.prompts.append(_extract_text(messages))
         return self._inner.complete(messages, run_id)
 
 
@@ -1890,9 +1894,9 @@ def test_v5_all_gated_empty_output(session, content_fixture):
                                      llm=llm)
     assert produced == []
     # 证据腿零调用：唯一一次 LLM 调用是 relevance 腿（8 候选一批），
-    # goal 节无证据腿标志短语（mock 的腿判别锚同源）
+    # system 角色段无「仅根据」证据腿判别锚（mock 的腿判别同口径）
     assert len(llm.prompts) == 1
-    assert "证据的充分程度" not in llm.prompts[0]
+    assert "仅根据" not in llm.prompts[0]
 
 
 def test_v5_no_unmentioned(session, content_fixture):
@@ -2312,7 +2316,7 @@ class _V2ScriptedLLM:
 
     def complete(self, messages, run_id, json_mode=True):
         self.requests.append(messages)
-        text = messages[0]["content"]
+        text = _extract_text(messages)
         if "整体重排" in text:
             body = json.dumps({"tags": [
                 {"tag_id": tid, "reason": f"重排依据{tid}"}

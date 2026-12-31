@@ -19,8 +19,9 @@
 DB——评测"干跑循环 DB 零交互"由此在结构上成立，而非依赖调用纪律。
 
 builds_prompt 规则（Phase 5 Task 2 起）：builds_prompt=True 的生产器自拼
-prompt（open 的多轮多模态流水线、closed 的 v5 评分腿——SCORER_TEMPLATE_
-TEXT 五槽在 closed/scorer.py 内组装）——context.prompt_text 为空串、
+prompt（open 的多轮多模态流水线、closed 的评分腿——system/user 消息
+结构在 closed/scorer.py 内组装，五槽模板已随材料渲染方案 Task 6 退役
+删除）——context.prompt_text 为空串、
 build_spec 不再渲染；其余模式 context.prompt_text 持模板常量**原文**，
 build_spec 渲染 content 文本（_render_content_text，场景行格式是
 MockLLM 证据解析的契约，两模式共用）。
@@ -243,8 +244,8 @@ def load_assembly_context(mode: str, policy_json: str = "",
         policy_fields["generation_batch"] = OpenGenerationBatch(**policy_fields["generation_batch"])
     policy = GenerationPolicy(**policy_fields)
     # producer 分发与模板常量：builds_prompt=True 的生产器自拼 prompt
-    # （open 多轮流水线 / closed 的 v5 评分腿在 scorer.py 内五槽组装），
-    # 不取模板；其余模式取本地模板常量原文
+    # （open 多轮流水线 / closed 的评分腿在 scorer.py 内 system/user
+    # 组装——五槽模板已退役删除），不取模板；其余模式取本地模板常量原文
     producer = get_producer(mode)
     prompt_text = "" if producer.builds_prompt else get_prompt(mode)
     return AssemblyContext(library=library, prompt_text=prompt_text,

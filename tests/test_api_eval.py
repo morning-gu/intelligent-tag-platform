@@ -3282,7 +3282,8 @@ def test_websearch_admin_403(client):
 # relevance_batch/scorer_evi_weights 两键，臂选择键发任何值 422）+
 # GET config-defaults（评测缺省值 17 键 flat）+ GET runs/{id}/config
 # （meta.config 生效值留痕回读，读侧容错同 report 口径——scorer 组臂值
-# 恒 "v5" 常量留痕）。prompt_version 留痕（v7：2026-12-16 三句药方后）
+# 恒 "v5" 常量留痕）。prompt_version 留痕（v8：2026-12-31 system/user
+# 消息结构后）
 # 在本节。
 
 
@@ -3370,12 +3371,12 @@ def test_run_config_input_modality_echoed_and_old_run_null(client):
     assert client.get(f"{_BASE}/runs/{run_id}/config").json()["input_modality"] is None
 
 
-def test_start_without_scorer_key_meta_version_7(client):
+def test_start_without_scorer_key_meta_version_8(client):
     """POST /runs 不带 scorer 组（Phase 5 起臂选择键退役——请求侧已无
-    该键，v5 恒走）→ mock llm 跑通：meta.prompt.version == 7（producer
-    单臂 v7，2026-12-16 Phase 5）；meta.config.scorer.scorer == "v5"
+    该键，v5 恒走）→ mock llm 跑通：meta.prompt.version == 8（producer
+    单臂 v8，2026-12-31 材料渲染方案）；meta.config.scorer.scorer == "v5"
     （四组生效值留痕恒常量，GET runs/{id}/config 同源回读）。
-    plot_dialogue（无帧档）同 7——v5 腿自带档位裁剪。"""
+    plot_dialogue（无帧档）同 8——评分腿自带档位裁剪。"""
     _seed_dataset_and_library(client)
     r = _start_run(client)
     assert r.status_code == 200, r.text
@@ -3384,12 +3385,12 @@ def test_start_without_scorer_key_meta_version_7(client):
     _await_file(client, run_id, "meta.json")
     out = Path(client.app.state.settings.eval_output_root)
     meta = json.loads((out / run_id / "meta.json").read_text(encoding="utf-8"))
-    assert meta["prompt"] == {"mode": "closed", "version": 7}
+    assert meta["prompt"] == {"mode": "closed", "version": 8}
     assert meta["config"]["scorer"]["scorer"] == "v5"
     config = client.get(f"{_BASE}/runs/{run_id}/config").json()["config"]
     assert config["scorer"]["scorer"] == "v5"
 
-    # 单臂下档位不再改版本：plot_dialogue 档 → 仍 7
+    # 单臂下档位不再改版本：plot_dialogue 档 → 仍 8
     r2 = _start_run(client, input_modality="plot_dialogue")
     assert r2.status_code == 200, r2.text
     run_id2 = r2.json()["run_id"]
@@ -3397,7 +3398,7 @@ def test_start_without_scorer_key_meta_version_7(client):
     _await_file(client, run_id2, "meta.json")
     meta2 = json.loads(
         (out / run_id2 / "meta.json").read_text(encoding="utf-8"))
-    assert meta2["prompt"] == {"mode": "closed", "version": 7}
+    assert meta2["prompt"] == {"mode": "closed", "version": 8}
 
 
 def test_start_rejects_retired_evi_weights(client):
@@ -3419,11 +3420,11 @@ def test_start_rejects_any_scorer_key(client, arm):
     assert "scorer" in r.text
 
 
-def test_default_meta_version_7(client):
-    """不带 scorer 组起跑 → meta.prompt.version == 7（producer 单臂 v7，
-    2026-12-16 Phase 5——臂选择键已退役，v5 恒走，meta.config.scorer.
-    scorer 恒留痕常量 "v5"）；plot 档（无帧）同 7——无帧档不再是独立
-    模板版本（v5 腿自带档位裁剪）。"""
+def test_default_meta_version_8(client):
+    """不带 scorer 组起跑 → meta.prompt.version == 8（producer 单臂 v8，
+    2026-12-31 材料渲染方案——臂选择键已退役，v5 恒走，meta.config.scorer.
+    scorer 恒留痕常量 "v5"）；plot 档（无帧）同 8——无帧档不再是独立
+    模板版本（评分腿自带档位裁剪）。"""
     _seed_dataset_and_library(client)
     r = _start_run(client)
     assert r.status_code == 200, r.text
@@ -3432,7 +3433,7 @@ def test_default_meta_version_7(client):
     _await_file(client, run_id, "meta.json")
     out = Path(client.app.state.settings.eval_output_root)
     meta = json.loads((out / run_id / "meta.json").read_text(encoding="utf-8"))
-    assert meta["prompt"] == {"mode": "closed", "version": 7}
+    assert meta["prompt"] == {"mode": "closed", "version": 8}
     assert meta["config"]["scorer"]["scorer"] == "v5"
 
     r2 = _start_run(client, input_modality="plot")
@@ -3442,7 +3443,7 @@ def test_default_meta_version_7(client):
     _await_file(client, run_id2, "meta.json")
     meta2 = json.loads(
         (out / run_id2 / "meta.json").read_text(encoding="utf-8"))
-    assert meta2["prompt"] == {"mode": "closed", "version": 7}
+    assert meta2["prompt"] == {"mode": "closed", "version": 8}
 
 
 @pytest.mark.parametrize("sf_weights", [

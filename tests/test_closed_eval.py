@@ -88,6 +88,7 @@ from tagplatform.services.eval.service import (
 )
 from tagplatform.services.eval.closed_ranking import ClosedSample, evaluate_closed
 from tagplatform.capabilities.llm import MockLLMClient
+from tagplatform.services.generation.closed.producer import ClosedTagProducer
 from tagplatform.services.generation.closed.run_config import (
     ClosedRunConfig,
     meta_config,
@@ -515,7 +516,7 @@ def test_run_completes_and_writes_artifacts(svc, root):
     assert meta["dataset"]["id"] == "emotion"
     assert meta["dataset"]["n_rows"] == 12  # 3 片 × 4 标签（gt 全表，含无内容片）
     assert len(meta["dataset"]["gt_sha8"]) == 8
-    assert meta["prompt"] == {"mode": "closed", "version": 7}
+    assert meta["prompt"] == {"mode": "closed", "version": 8}
     # 2027-01 三档消融：默认档（plot_dialogue_frame）留痕 = 全量口径
     assert meta["input_modality"] == "plot_dialogue_frame"
     assert meta["library"]["n_dirs"] == 1 and meta["library"]["n_tags"] == 4
@@ -632,10 +633,10 @@ def test_start_uses_passed_library_not_db(eval_setup):
 
 def test_start_input_modality_transmits_and_records(svc):
     """三档消融起跑透传：plot 档 → meta.input_modality 留痕、
-    prompt.version=7（producer 单臂 v7——v5 腿自带档位裁剪，无帧不再是
-    独立模板版本）、produced 行 evidence_count ≤ 2（v5 证据从 relevance
+    prompt.version=8（producer 单臂 v8——评分腿自带档位裁剪，无帧不再是
+    独立模板版本）、produced 行 evidence_count ≤ 2（证据从 relevance
     reason 的 scene_id 引用提取，mock reason 恰引一场景）；默认档
-    version=7（现行为红线，另见 test_run_completes）。"""
+    version=8（现行为红线，另见 test_run_completes）。"""
     with pytest.raises(EvalValidationError, match="input_modality"):
         svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                   input_modality="bogus")
@@ -645,27 +646,27 @@ def test_start_input_modality_transmits_and_records(svc):
     assert svc.get(run_id).status == "succeeded"
     meta = _read_meta(svc, run_id)
     assert meta["input_modality"] == "plot"
-    assert meta["prompt"] == {"mode": "closed", "version": 7}
+    assert meta["prompt"] == {"mode": "closed", "version": 8}
     for r in _raw_rows(svc, run_id):
         for p in r["produced"]:
             assert p["evidence_count"] <= 2  # reason 引用至多一场景（mock 契约）
 
 
 def test_start_input_modality_default_and_dialogue(svc):
-    """plot_dialogue 档：version=7（单臂，档位只裁 relevance 材料）但台词
-    保留；默认档留痕 plot_dialogue_frame + version=7；history 行带
+    """plot_dialogue 档：version=8（单臂，档位只裁 relevance 材料）但台词
+    保留；默认档留痕 plot_dialogue_frame + version=8；history 行带
     input_modality。"""
     run_id = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                        input_modality="plot_dialogue", wait=True)
     meta = _read_meta(svc, run_id)
     assert meta["input_modality"] == "plot_dialogue"
-    assert meta["prompt"] == {"mode": "closed", "version": 7}
+    assert meta["prompt"] == {"mode": "closed", "version": 8}
 
     run_id2 = svc.start("emotion", {"mode": "all"}, library=_eval_library(),
                         wait=True)
     meta2 = _read_meta(svc, run_id2)
     assert meta2["input_modality"] == "plot_dialogue_frame"
-    assert meta2["prompt"] == {"mode": "closed", "version": 7}
+    assert meta2["prompt"] == {"mode": "closed", "version": 8}
 
     rows = svc.history()
     by_id = {row["run_id"]: row for row in rows}
@@ -2495,6 +2496,58 @@ def test_retry_guard_old_three_group_meta_rejected(eval_setup, tmp_path):
     assert service.get(run_id).status == "succeeded"
 
 
+def test_retry_guard_prompt_version_mismatch_rejected(eval_setup, tmp_path):
+    """prompt 版本守卫（材料渲染方案终审 Fix）：meta.prompt.version 与
+    当前 producer 口径不一致（v7 旧 run 在部署 v8 后原地重试）→ 显式拒
+    ——混版打分（结转成功片 v7 + 重跑片按当前版本）污染 A/B；守卫在
+    锁外守卫段（评分臂守卫旁、xlsx 指纹之前），早于归档/翻转/meta 改写
+    （retries/ 不存在、meta.json 字节原样、注册表不翻转）。"""
+    service = eval_setup()
+    run_id = _retry_start(service, tmp_path, wait=True)
+    meta_path = _run_dir(service, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["prompt"]["version"] = int(ClosedTagProducer.prompt_version) - 1
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    before = meta_path.read_bytes()
+    with pytest.raises(EvalValidationError, match="prompt 版本不一致"):
+        service.retry(run_id)
+    assert not (_run_dir(service, run_id) / "retries").exists()
+    assert meta_path.read_bytes() == before
+    assert service.get(run_id).status == "succeeded"
+
+
+def test_retry_guard_prompt_version_missing_rejected(eval_setup, tmp_path):
+    """meta 缺 prompt.version 的旧 run（起跑于版本留痕之前）一律拒绝
+    （与「锁外拒绝 legacy」守卫同精神——不做缺省放行），未归档未改写。"""
+    service = eval_setup()
+    run_id = _retry_start(service, tmp_path, wait=True)
+    meta_path = _run_dir(service, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta.pop("prompt")
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False),
+                         encoding="utf-8")
+    before = meta_path.read_bytes()
+    with pytest.raises(EvalValidationError, match="版本留痕"):
+        service.retry(run_id)
+    assert not (_run_dir(service, run_id) / "retries").exists()
+    assert meta_path.read_bytes() == before
+    assert service.get(run_id).status == "succeeded"
+
+
+def test_retry_prompt_version_current_admitted(eval_setup, tmp_path):
+    """通过线：meta.prompt.version 与当前 producer 口径一致 → 守卫放行，
+    原地重试照常救回失败片（守卫只挡版本漂移，不拦同版重试）。"""
+    first = eval_setup(_RecoverableLLM(fail_tts=["tt0000002"]))
+    run_id = _retry_start(first, tmp_path, wait=True)
+    assert first.get(run_id).failed == 1
+    meta = json.loads((_run_dir(first, run_id) / "meta.json").read_text(
+        encoding="utf-8"))
+    assert meta["prompt"]["version"] == int(ClosedTagProducer.prompt_version)
+    state = eval_setup().retry(run_id, wait=True)
+    assert state.status == "succeeded" and state.failed == 0
+
+
 def test_retry_empty_scope(eval_setup, tmp_path):
     """空集拒绝：全 ok 且无余量的 run 无可重试用例。"""
     service = eval_setup()
@@ -2768,6 +2821,6 @@ def test_start_pipeline_strategy_is_the_default(svc):
         assert svc.get(run_id).status == "succeeded"
         meta = _read_meta(svc, run_id)
         assert meta["config"]["strategy"] == "pipeline"
-        assert meta["prompt"] == {"mode": "closed", "version": 7}
+        assert meta["prompt"] == {"mode": "closed", "version": 8}
 
 

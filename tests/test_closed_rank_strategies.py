@@ -53,14 +53,14 @@ def _rerank_body(ids_reasons: list[tuple[str, str]]) -> str:
 
 
 class _LegAwareLLM:
-    """腿感知脚本桩（2027-01 腿间并行适配）：按 prompt 中 modality 词
-    分流（镜像 mock.py _SCORER_MODALITY_LEGS 判别口径），relevance 走
-    专属响应——腿间并行下响应归属不再依赖到达序（pop(0) 顺序桩对
-    并行作业是时序竞态）。"""
+    """腿感知脚本桩（2027-01 腿间并行适配）：按 system 角色段「仅根据」
+    子句的模态词判腿（镜像 mock.py _scorer_leg_of_role 判别口径——材料
+    渲染方案 Task 5 起 [system, user] 两消息），relevance 走专属响应
+    ——腿间并行下响应归属不再依赖到达序（pop(0) 顺序桩对并行作业是
+    时序竞态）。"""
 
-    _MODALITY_TOKENS = (("场景描述", "desc"), ("场景台词", "dialogue"),
-                        ("场景视觉", "visual"))
-    _RELEVANCE_TOKEN = "判断以下标签是否适用于该影视内容"
+    _MODALITY_TOKENS = (("场景描述", "desc"), ("关键帧", "visual"),
+                        ("台词", "dialogue"))
 
     def __init__(self, relevance_body: str, evi_bodies: dict[str, str]):
         self._relevance_body = relevance_body
@@ -70,21 +70,30 @@ class _LegAwareLLM:
     def complete(self, messages, run_id, json_mode=True):
         self.requests.append(messages)
         text = _first_text(messages)
-        if self._RELEVANCE_TOKEN in text:
+        role = text.partition("评分标准（1-5）：")[0]
+        if "仅根据" not in role:
             body = self._relevance_body
         else:
+            clause = role.partition("仅根据")[2].partition("，")[0]
             leg = next((name for token, name in self._MODALITY_TOKENS
-                        if token in text), None)
+                        if token in clause), None)
             body = self._evi_bodies[leg]
         from tagplatform.capabilities.llm.client import LLMResponse
         return LLMResponse(content=body, usage={}, raw={}, ok=True)
 
 
 def _first_text(messages) -> str:
-    content = messages[0]["content"]
-    if isinstance(content, list):  # 多模态 parts——text part 在前
-        return content[0]["text"]
-    return content
+    """消息全文拼接（与 mock._extract_text 同口径——多模态 parts 取
+    text 键，图像 part 无 text 键自然跳过）。"""
+    parts = []
+    for m in messages:
+        content = m.get("content")
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            parts.extend(p.get("text", "") for p in content
+                         if isinstance(p, dict))
+    return "\n".join(parts)
 
 
 # ---- rank_relevance_est ----

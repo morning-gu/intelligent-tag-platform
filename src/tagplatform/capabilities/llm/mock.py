@@ -3,7 +3,8 @@
 与阶段 1 的 MockEmbedder 对应：无 random 模块、跨进程确定，全部行为由
 sha256 哈希驱动。按 prompt 内容识别三种模式（与任务 8 runner 的组装咬合；
 模式 A（封闭提取 v4 契约）已随 Phase 5 legacy 臂退役，2026-12-16——
-closed 生成统一走模式 D 的 v5 五段式 prompt，v4 形态 prompt 不再分流）：
+closed 生成统一走模式 D 的评分腿 prompt（system/user 消息结构），v4
+形态 prompt 不再分流）：
 - 模式 B（开放生成，2026-12 远端重写）：二阶段全片档（prompt 以
   `## 二阶段` 起头）走 `_open_generation(text, film=True)` 产出「多线
   叙事」候选，单场档走 film=False 产出「情感张力/人物冲突/情绪对峙」
@@ -19,24 +20,30 @@ closed 生成统一走模式 D 的 v5 五段式 prompt，v4 形态 prompt 不再
   名单」两条关键字；`## 联网搜索标签归纳` 按 `- 标签：` 清单行 + `- [n]`
   资料行数确定性产出带引用的归纳行（第一个标签必产出、其余按哈希，
   泛化值写「第N届模拟{标签名}奖」，末位标签补一条无引用行覆盖过滤路径）。
-- 模式 D（scorer v5 腿，2026-12 拆分 Phase 1+2；闭环多腿评分腿的生成
-  契约——closed 的另一契约是下方整库直选臂）：prompt 含「# 评分标准」
-  且「# 标签列表」五段式节头（v4 模板无「# 评分标准」——互斥锚）→
-  平契约 {"tags": [{tag_id, score, reason}]} 全量打分（候选全 tag_id
-  皆元素，无跳过）；分数哈希键 scorer_rel|{run_id}|{tag_id}（relevance
-  腿）/ scorer_evi|{leg}|{run_id}|{tag_id}（证据腿，leg 由 goal 节
-  modality_name 词表判别）；score>=3 的 reason 引用 _parse_scenes 的
-  真实 scene_id，无场景行时钳低到 2（哈希键追加 |noscene）——平契约
-  require_scene_ref 解析门槛的镜像（score>=3 须引 scene_id）。
+- 模式 D（scorer 评分腿，材料渲染方案 Task 5 起 system/user 消息结构；
+  闭环多腿评分腿的生成契约——closed 的另一契约是下方整库直选臂）：
+  prompt 含「# 标签列表」（user 末尾候选块）且 system 评分标准段以
+  「评分标准（1-5）：」起头（五槽模板随材料渲染方案 Task 6 退役删除
+  ——评分腿唯此一形态）→ 平契约
+  {"tags": [{tag_id, score, reason}]} 全量打分（候选全 tag_id 皆元素，
+  无跳过）；分数哈希键 scorer_rel|{run_id}|{tag_id}（relevance 腿）/
+  scorer_evi|{leg}|{run_id}|{tag_id}（证据腿，leg 由 system 角色段
+  「仅根据…」子句的模态词判别：场景描述→desc、关键帧→visual、台词→
+  dialogue；relevance 角色段无「仅根据」）；score>=3 的 reason 引用
+  _parse_scenes 的真实 scene_id，无场景行时钳低到 2（哈希键追加
+  |noscene）——平契约 require_scene_ref 解析门槛的镜像（score>=3 须引
+  scene_id）。
 - 整库直选对照臂（闭环评测，2026-12-20；模式 B/C/D 之外的独立分流）：
-  prompt 含「# 选择标准」且「# 标签列表」（评分腿的锚是「# 评分标准」，
-  互斥）→ `_direct_output` 从标签块按哈希键 direct|{run_id}|{tag_id}
-  升序选前 K 个（K 取目标段「最能代表这部作品的 N 个标签」），理由引用
-  _parse_scenes 的真实 scene_id（键 direct_scene|{run_id}|{tag_id}），
-  无场景行时省略括号。
+  prompt 含「# 选择标准」且「# 标签列表」（评分腿的 stand 锚是
+  「评分标准（1-5）：」，互斥）→ `_direct_output` 从标签块按哈希键
+  direct|{run_id}|{tag_id} 升序选前 K 个（K 取目标段「最能代表这部
+  作品的 N 个标签」），理由引用 _parse_scenes 的真实 scene_id（键
+  direct_scene|{run_id}|{tag_id}），无场景行时省略括号。
 
-场景证据（Task 6，模式 D）：解析 prompt 中的场景行（scorer 各腿材料 /
-assemble._render_content_text 组装的 `- {scene_id} [{start_ms}-{end_ms}] {description}`），
+场景证据（Task 6，模式 D）：解析 prompt 中的场景行——新旧两种格式都
+认：旧 `- {scene_id} [{start_ms}-{end_ms}] {description}`（scorer 的
+legacy relevance_material / assemble._render_content_text / Cver 材料
+组装）与新 `- scene_id：{sid}`（materials.py 渲染层的场景块首行），
 score>=3 的 reason 按哈希键 scorer_scene|{run_id}|{tag_id} 确定性选一条
 场景行引用——时间区间由 producer 从内容中补齐；演示/冒烟模式下证据链
 完整、evidence_coverage 非零；prompt 无场景行（如 title-only 空内容
@@ -53,16 +60,21 @@ import re
 
 from tagplatform.capabilities.llm.client import LLMResponse
 
-# 场景行格式（scorer 材料 / 装配层 assemble._render_content_text 组装，
-# 逐字对齐）：`- {scene_id} [{start_ms}-{end_ms}] {description}`；scene_id
-# 取 \S+（候选行首词后跟 " |" 而非 " ["，两类行格式天然互斥，互不误配）
+# 旧格式场景行（legacy relevance_material / assemble._render_content_text
+# / Cver 材料组装，逐字对齐）：`- {scene_id} [{start_ms}-{end_ms}]
+# {description}`；scene_id 取 \S+（候选行首词后跟 " |" 而非 " ["，两类行
+# 格式天然互斥，互不误配）
 _SCENE_LINE_RE = re.compile(r"^- (\S+) \[(\d+)-(\d+)\] (.+)$", re.MULTILINE)
+# 新格式场景块首行（materials.py 渲染层，spec §5/§6 逐字）：`- scene_id：
+# {sid}`——两空格缩进的字段行/台词 bullets 行首带空格不匹配 ^-，候选行
+# （- tag_id：…）前缀不同，互不误配；时间区间不渲染（start/end 记 0）
+_SCENE_BLOCK_RE = re.compile(r"^- scene_id：(\S+)$", re.MULTILINE)
 # 模式 D 标签列表行（tag_block 渲染「# 标签列表」节内的候选块，全角冒号
 # 与场景行/审核行格式互斥）
 _CLOSED_TAG_RE = re.compile(r"^- tag_id：(\S+) 标签名称：(.+)$", re.MULTILINE)
 # 证据核验请求（services/generation/closed/confidence.py 的 Cver 自拼
 # 材料）：CLOSED_VERIFICATION_PROMPT 正文 + 判定表。核验 prompt 含场景行
-# 但无五段式节头，与模式 D 天然互斥（判别在前仅为口径清晰）
+# 但无评分腿节头锚，与模式 D 天然互斥（判别在前仅为口径清晰）
 _CLOSED_VERIFY_MARKER = "## 证据核验"
 _VERIFY_LINE_RE = re.compile(r"^- (.+?)｜(.+?)｜(.*)$", re.MULTILINE)
 # 联网搜索请求的标志节（services/generation/websearch/prompts.WEBSEARCH_MARKER
@@ -103,17 +115,25 @@ def _score_five_point(key: str) -> int:
 def _parse_scenes(text: str) -> list[dict]:
     """解析 prompt 中的全部场景行（无场景行 → []，title-only 兜底的前置）。
 
-    行格式由装配层 assemble._render_content_text 组装（逐字对齐），时间戳还原为 int。"""
-    return [{"scene_id": sid, "start_ms": int(start), "end_ms": int(end),
-             "description": desc}
-            for sid, start, end, desc in _SCENE_LINE_RE.findall(text)]
+    旧格式行由装配层 assemble._render_content_text 组装（逐字对齐），
+    时间戳还原为 int；新格式行由 materials.py 场景块首行组装（时间区间
+    不渲染 → 记 0，时间由 producer 从内容补齐）。两类行互斥不重复计数
+    （同一段 prompt 混排时两类都出）。"""
+    scenes = [{"scene_id": sid, "start_ms": int(start), "end_ms": int(end),
+               "description": desc}
+              for sid, start, end, desc in _SCENE_LINE_RE.findall(text)]
+    scenes.extend({"scene_id": sid, "start_ms": 0, "end_ms": 0,
+                   "description": ""}
+                  for sid in _SCENE_BLOCK_RE.findall(text))
+    return scenes
 
 
 def _closed_verify_output(text: str, messages: list[dict]) -> dict:
     """closed Cver 核验（v2 模态两维）：确定性三模态判定输出。
 
     分流前提：prompt 含 _CLOSED_VERIFY_MARKER（"## 证据核验" 节只出现在
-    核验消息中，与模式 D 的五段式节头天然互斥）。输出新契约 modalities
+    核验消息中，与模式 D 的评分腿锚（评分标准段/「# 标签列表」）天然
+    互斥）。输出新契约 modalities
     JSON：
     - content 恒 relevant（整体资产文本必在 prompt 中）；
     - scene 按场景行有无（_SCENE_LINE_RE 命中即相关）；
@@ -143,24 +163,44 @@ def _closed_verify_output(text: str, messages: list[dict]) -> dict:
     return {"modalities": modalities}
 
 
-# scorer v5 五段式 prompt 的判别锚（templates.SCORER_TEMPLATE_TEXT 的
-# 节头，逐字对齐——v4 模板无「# 评分标准」节头，互斥锚，改文案不得动
-# 五节头。「# 标签列表」节由 tag_block 多目录候选块渲染，节内自带
-# `## 候选标签` 节头——闭环多腿评分契约；closed 的另一生成契约是直选
-# 分支（_DIRECT_* 锚，判别在前））。
-_SCORER_GOAL_HEADER = "# 目标"
-_SCORER_STAND_HEADER = "# 评分标准"
+# 评分腿 prompt 的判别锚。「# 标签列表」节由 scorer 的 user 末尾候选块
+# 渲染（tag_block 多目录候选块，节内自带 `## 候选标签` 节头）；stand 锚
+# = system 评分标准段节头「评分标准（1-5）：」（材料渲染方案的
+# system/user 消息结构——五槽模板退役后评分腿唯此一形态）。「# 输入
+# 数据」在 user 起头、候选块在 user 末尾——闭环多腿评分契约；closed 的
+# 另一生成契约是直选分支（_DIRECT_* 锚，判别在前）。
+_SCORER_GOAL_HEADER = "# 目标"  # 直选缓删分支（_direct_output）的目标节锚
+_SCORER_STAND_HEADER = "评分标准（1-5）："
 _SCORER_TAGS_HEADER = "# 标签列表"
-_SCORER_INPUT_HEADER = "# 输入数据"
-# 证据腿判别词（SCORER_GOAL_EVIDENCE_CONTENT 的「评估证据的充分程度」
-# ——relevance goal 无此短语）与 modality_name 三词表 → 腿名映射
-_SCORER_EVIDENCE_MARKER = "证据的充分程度"
-_SCORER_MODALITY_LEGS = (("场景描述", "desc"), ("场景台词", "dialogue"),
-                         ("场景视觉", "visual"))
+# 证据腿判别（材料渲染方案 Task 5）：relevance 角色段无「仅根据」子句、
+# 证据段有——「仅根据」到首个「，」的子句里的模态词 → 腿名（顺序即判定
+# 优先序；兜底 desc 保确定性）。词表与 templates.SCORER_ROLE_* 常量族
+# 手抄对齐，tests/test_closed_scorer.py 设 11 常量逐条漂移锁。
+_SCORER_LEG_CLAUSE_TOKENS = (("场景描述", "desc"), ("关键帧", "visual"),
+                             ("台词", "dialogue"))
+
+
+def _scorer_leg_of_role(role: str) -> str:
+    """system 角色段 → 腿名（"rel"=relevance，否则证据腿名）。
+
+    判别契约（spec §9.4）：relevance 角色段不含「仅根据」；证据段以
+    「仅根据…，检索支持或反驳候选标签的证据…」句式限定本腿模态——取
+    「仅根据」之后到首个「，」的子句，按 _SCORER_LEG_CLAUSE_TOKENS 顺序
+    判模态词，全不命中兜底 desc（确定性）。
+    """
+    if "仅根据" not in role:
+        return "rel"
+    clause = role.partition("仅根据")[2].partition("，")[0]
+    for token, leg in _SCORER_LEG_CLAUSE_TOKENS:
+        if token in clause:
+            return leg
+    return "desc"
+
+
 # 整库直选 prompt 的判别锚（templates.DIRECT_STAND_HEADER /
 # DIRECT_CONTENT_HEADER 手抄逐字对齐——沿 _SCORER_*_HEADER 先例：锚点用
 # 字面常量，不 import templates；tests 设漂移锁）。「# 选择标准」与评分腿
-# 的「# 评分标准」互斥，直选分流置于评分腿之前。
+# 的 stand 锚互斥，直选分流置于评分腿之前。
 _DIRECT_STAND_HEADER = "# 选择标准"
 _DIRECT_CONTENT_HEADER = "# 影视内容"
 # 目标段里的选中数量（templates.DIRECT_GOAL 的「最能代表这部作品的 {k}
@@ -169,36 +209,32 @@ _DIRECT_K_RE = re.compile(r"最能代表这部作品的 (\d+) 个标签")
 
 
 def _scorer_output(text: str, run_id: str) -> dict:
-    """模式 D：scorer v5 腿输出（平契约 {tag_id, score, reason}，全量打分）。
+    """模式 D：scorer 评分腿输出（平契约 {tag_id, score, reason}，全量打分）。
 
-    分流前提：prompt 含「# 评分标准」且「# 标签列表」（v4 模板无前者，
-    互斥锚）。候选行 = `_CLOSED_TAG_RE` 解析「# 标签列表」到「# 输入数据」
-    节（tag_block 多目录候选块渲染，标签行与 v4 同款格式）——**每个候选
-    tag_id 恰一个元素**（拍板 1 全量打分契约：解析端按候选清单完整性
-    校验，缺元素即整批拒绝，故 mock 无按 tag_id 抽签跳过、闭环必须模范
-    契约——退役的模式 A 曾以 ~40% 概率抽签）。
+    分流前提：prompt 含「评分标准（1-5）：」且「# 标签列表」（_extract_text
+    已拼 system+user——system 评分标准段 + user 末尾候选块）。候选行 =
+    `_CLOSED_TAG_RE` 解析「# 标签列表」之后的全文（候选块在 user 末尾，
+    无结束节头；重试注记的「1.101、2.102」序号文本不匹配该行格式，天然
+    不污染）——**每个候选 tag_id 恰一个元素**（拍板 1 全量打分契约：
+    解析端按候选清单完整性校验，缺元素即整批拒绝，故 mock 无按 tag_id
+    抽签跳过、闭环必须模范契约——退役的模式 A 曾以 ~40% 概率抽签）。
 
-    - 腿判别：goal 节（# 目标…# 评分标准）含「证据的充分程度」→ 证据腿
-      （modality_name 词表判 leg，未知词表回退 desc 保确定性），分数键
-      `scorer_evi|{leg}|{run_id}|{tag_id}`；否则 relevance 腿，键
-      `scorer_rel|{run_id}|{tag_id}`。
+    - 腿判别：system 角色段（「评分标准（1-5）：」之前的全文）经
+      `_scorer_leg_of_role`——无「仅根据」→ relevance 腿，分数键
+      `scorer_rel|{run_id}|{tag_id}`；有 → 证据腿（「仅根据…，」子句
+      模态词判 leg），键 `scorer_evi|{leg}|{run_id}|{tag_id}`。
     - reason：`mock 判定理由：{tag_id}（{scene_id}）`——score>=3 时引用
       `_parse_scenes` 解析的真实 scene_id（`scorer_scene|…` 键确定性选
       一）。无场景行时省略括号并钳低 score 至 2（键追加 `|noscene` 保
       哈希流独立）——require_scene_ref 的镜像：parse_unified_output 对
       score>=3 强制 scene_id 引用，mock 不合规会被自己的输出反噬。
     """
-    goal = (text.partition(_SCORER_GOAL_HEADER)[2]
-            .partition(_SCORER_STAND_HEADER)[0])
-    section = (text.partition(_SCORER_TAGS_HEADER)[2]
-               .partition(_SCORER_INPUT_HEADER)[0])
+    role = text.partition(_SCORER_STAND_HEADER)[0]
+    section = text.partition(_SCORER_TAGS_HEADER)[2]
     scenes = _parse_scenes(text)
-    if _SCORER_EVIDENCE_MARKER in goal:
-        leg = next((name for token, name in _SCORER_MODALITY_LEGS
-                    if token in goal), "desc")
-        prefix = f"scorer_evi|{leg}|{run_id}|"
-    else:
-        prefix = f"scorer_rel|{run_id}|"
+    leg = _scorer_leg_of_role(role)
+    prefix = (f"scorer_rel|{run_id}|" if leg == "rel"
+              else f"scorer_evi|{leg}|{run_id}|")
     items = []
     for tag_id, _tag_name in _CLOSED_TAG_RE.findall(section):
         score = (_score_five_point(prefix + tag_id) if scenes else
@@ -215,9 +251,10 @@ def _scorer_output(text: str, run_id: str) -> dict:
 def _direct_output(text: str, run_id: str) -> dict:
     """整库直选对照臂：从标签块按哈希确定性选出 K 个标签。
 
-    分流前提：prompt 含「# 选择标准」且「# 标签列表」（与评分腿的
-    「# 评分标准」互斥）。候选 tag_id = `_CLOSED_TAG_RE` 解析「# 标签列表」
-    到「# 影视内容」节（tag_block 多目录候选块渲染，与评分腿同款行格式）；
+    分流前提：prompt 含「# 选择标准」且「# 标签列表」（与评分腿的 stand
+    锚「评分标准（1-5）：」互斥）。候选 tag_id = `_CLOSED_TAG_RE` 解析
+    「# 标签列表」到「# 影视内容」节（tag_block 多目录候选块渲染，与
+    评分腿同款行格式）；
     K 取目标段（# 目标…# 选择标准）里「最能代表这部作品的 N 个标签」，
     取不到按 0（产出空数组——与解析端「数量 = K」契约仍相符）。
 
@@ -600,12 +637,13 @@ class MockLLMClient:
             out = _llm_recall_output(text, run_id)
         elif _DIRECT_STAND_HEADER in text and _SCORER_TAGS_HEADER in text:
             # 整库直选对照臂（「# 选择标准」+「# 标签列表」双锚——与评分腿
-            # 的「# 评分标准」互斥，置于评分腿分流之前）
+            # 的 stand 锚「评分标准（1-5）：」互斥，置于评分腿分流之前）
             out = _direct_output(text, run_id)
         elif _SCORER_STAND_HEADER in text and _SCORER_TAGS_HEADER in text:
-            # v5 双锚（v4 模板无「# 评分标准」）——闭环多腿评分腿的生成
-            # 契约（closed 的另一契约是上一分支的整库直选；模式 A 已退
-            # 役，v4 形态 prompt 落默认空输出）
+            # 评分腿双锚（system 评分标准段节头 + user 末尾候选块——五槽
+            # 模板退役后评分腿唯此一形态）——闭环多腿评分腿的生成契约
+            # （closed 的另一契约是上一分支的整库直选；模式 A 已退役，v4
+            # 形态 prompt 落默认空输出）
             out = _scorer_output(text, run_id)
         else:
             out = {"tags": []}

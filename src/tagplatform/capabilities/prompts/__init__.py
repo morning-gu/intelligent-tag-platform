@@ -6,9 +6,10 @@
 mode 抛 ValueError，调用方显式失败），render_prompt 是纯文本渲染函数
 （str.format 语义）；占位符白名单由 ALLOWED_FIELDS 导出。
 
-Phase 5 Task 3（2026-12-16）起 MODES 为空元组：closed 转 v5 自拼
-（ClosedTagProducer.builds_prompt=True，评分腿在 closed/scorer.py 内经
-SCORER_TEMPLATE_TEXT 五槽组装，不消费外部模板），open/websearch 亦均
+Phase 5 Task 3（2026-12-16）起 MODES 为空元组：closed 转自拼
+（ClosedTagProducer.builds_prompt=True，评分腿在 closed/scorer.py 内按
+system/user 消息结构自拼——材料渲染方案 Task 6 后五槽模板已退役删除，
+不消费外部模板），open/websearch 亦均
 自拼——本包不再注册任何 mode 模板，GET /api/v1/prompts 因此返回空
 列表（预期行为；全量文案清单走 /api/v1/prompts/registry）。get_prompt
 （未知 mode ValueError）、render_prompt（通用渲染分支，模板型生产器
