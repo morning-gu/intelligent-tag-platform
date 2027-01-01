@@ -234,9 +234,11 @@ class Settings(BaseSettings):
 
     # ---------- 阶段 6：MovieTagGen 移植的开放式生成（2026-11） ----------
     # 喂给模型的输入模态（逗号分隔）：video=关键帧 / script=场景文本 /
-    # dialogue=台词。默认三种全开（full）；关掉某项即对应消融变体，其余
-    # 参数不动——这是 `eval/ablation.py` 的前提，别在这里顺手改别的默认值。
-    mtg_modalities: str = "video,script,dialogue"
+    # dialogue=台词。默认剧情+台词（2027-01-01 拍板；关键帧需显式开启——
+    # 带关键帧的请求有概率让模型直接输出空对象）；关掉或开启某项即对应
+    # 消融变体，其余参数不动——这是 `eval/ablation.py` 的前提，别在这里
+    # 顺手改别的默认值。
+    mtg_modalities: str = "script,dialogue"
     # 每个场景取几张关键帧 / 全片最多几张（超出按场景轮转截断）
     mtg_frames_per_scene: int = 2
     mtg_max_frames: int = 24
