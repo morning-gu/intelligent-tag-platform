@@ -995,6 +995,17 @@ class WebSearchEvalService:
         if not isinstance(meta, dict):
             raise EvalValidationError(f"原评测 meta 不可读：{run_id}")
 
+        # ---- 锁外：策略反解（改名前记录入场即拒）----
+        # meta 可读之后、其余守卫之前（否则没有库指纹的旧记录会先被指纹
+        # 守卫挡住，走不到这里）：改名前保存的策略里是旧字段，重建抛
+        # TypeError——在改写任何文件之前转校验错误，不让错误流到工作线程
+        # 里变成逐片失败。此处重建的 policy 在后面 job 重建处直接复用。
+        try:
+            policy = GenerationPolicy(**meta["policy"])
+        except TypeError as exc:
+            raise EvalValidationError(
+                "该 run 保存于策略字段改名之前，无法重试——请重新起跑") from exc
+
         # ---- 锁外早判：显然在跑的 run 直接拒（锁内终判仍在，防竞态）----
         with self._lock:
             state = self._runs.get(run_id)
@@ -1128,9 +1139,10 @@ class WebSearchEvalService:
         _dump_json(source / "meta.json", new_meta)
 
         # job 重建（守卫后的库重载 + policy 反解 + producer 按 run 级
-        # settings 副本重建——镜像 start；gt 快照从 meta 重建）
+        # settings 副本重建——镜像 start；gt 快照从 meta 重建）。policy
+        # 已在入场策略反解处建好（同一 meta["policy"]，未在中途改动），
+        # 直接复用不重复重建
         library = library_from_xlsx(xlsx_bytes)
-        policy = GenerationPolicy(**new_meta["policy"])
         run_settings = self.settings.model_copy()
         context = load_assembly_context(
             "websearch", json.dumps(asdict(policy)), library=library)
