@@ -21,8 +21,8 @@ closed 生成统一走模式 D 的评分腿 prompt（system/user 消息结构）
   资料行数确定性产出带引用的归纳行（第一个标签必产出、其余按哈希，
   泛化值写「第N届模拟{标签名}奖」，末位标签补一条无引用行覆盖过滤路径）。
 - 模式 D（scorer 评分腿，材料渲染方案 Task 5 起 system/user 消息结构；
-  闭环多腿评分腿的生成契约——closed 的另一契约是下方整库直选臂）：
-  prompt 含「# 标签列表」（user 末尾候选块）且 system 评分标准段以
+  闭环多腿评分腿的生成契约）：prompt 含「# 标签列表」（user 末尾候选
+  块）且 system 评分标准段以
   「评分标准（1-5）：」起头（五槽模板随材料渲染方案 Task 6 退役删除
   ——评分腿唯此一形态）→ 平契约
   {"tags": [{tag_id, score, reason}]} 全量打分（候选全 tag_id 皆元素，
@@ -33,12 +33,6 @@ closed 生成统一走模式 D 的评分腿 prompt（system/user 消息结构）
   _parse_scenes 的真实 scene_id，无场景行时钳低到 2（哈希键追加
   |noscene）——平契约 require_scene_ref 解析门槛的镜像（score>=3 须引
   scene_id）。
-- 整库直选对照臂（闭环评测，2026-12-20；模式 B/C/D 之外的独立分流）：
-  prompt 含「# 选择标准」且「# 标签列表」（评分腿的 stand 锚是
-  「评分标准（1-5）：」，互斥）→ `_direct_output` 从标签块按哈希键
-  direct|{run_id}|{tag_id} 升序选前 K 个（K 取目标段「最能代表这部
-  作品的 N 个标签」），理由引用 _parse_scenes 的真实 scene_id（键
-  direct_scene|{run_id}|{tag_id}），无场景行时省略括号。
 
 场景证据（Task 6，模式 D）：解析 prompt 中的场景行——新旧两种格式都
 认：旧 `- {scene_id} [{start_ms}-{end_ms}] {description}`（scorer 的
@@ -167,9 +161,7 @@ def _closed_verify_output(text: str, messages: list[dict]) -> dict:
 # 渲染（tag_block 多目录候选块，节内自带 `## 候选标签` 节头）；stand 锚
 # = system 评分标准段节头「评分标准（1-5）：」（材料渲染方案的
 # system/user 消息结构——五槽模板退役后评分腿唯此一形态）。「# 输入
-# 数据」在 user 起头、候选块在 user 末尾——闭环多腿评分契约；closed 的
-# 另一生成契约是直选分支（_DIRECT_* 锚，判别在前）。
-_SCORER_GOAL_HEADER = "# 目标"  # 直选缓删分支（_direct_output）的目标节锚
+# 数据」在 user 起头、候选块在 user 末尾——闭环多腿评分契约。
 _SCORER_STAND_HEADER = "评分标准（1-5）："
 _SCORER_TAGS_HEADER = "# 标签列表"
 # 证据腿判别（材料渲染方案 Task 5）：relevance 角色段无「仅根据」子句、
@@ -195,17 +187,6 @@ def _scorer_leg_of_role(role: str) -> str:
         if token in clause:
             return leg
     return "desc"
-
-
-# 整库直选 prompt 的判别锚（templates.DIRECT_STAND_HEADER /
-# DIRECT_CONTENT_HEADER 手抄逐字对齐——沿 _SCORER_*_HEADER 先例：锚点用
-# 字面常量，不 import templates；tests 设漂移锁）。「# 选择标准」与评分腿
-# 的 stand 锚互斥，直选分流置于评分腿之前。
-_DIRECT_STAND_HEADER = "# 选择标准"
-_DIRECT_CONTENT_HEADER = "# 影视内容"
-# 目标段里的选中数量（templates.DIRECT_GOAL 的「最能代表这部作品的 {k}
-# 个标签」渲染后的形态）
-_DIRECT_K_RE = re.compile(r"最能代表这部作品的 (\d+) 个标签")
 
 
 def _scorer_output(text: str, run_id: str) -> dict:
@@ -245,44 +226,6 @@ def _scorer_output(text: str, run_id: str) -> dict:
                 f"scorer_scene|{run_id}|{tag_id}") * len(scenes))]
             reason = f"mock 判定理由：{tag_id}（{scene['scene_id']}）"
         items.append({"tag_id": tag_id, "score": score, "reason": reason})
-    return {"tags": items}
-
-
-def _direct_output(text: str, run_id: str) -> dict:
-    """整库直选对照臂：从标签块按哈希确定性选出 K 个标签。
-
-    分流前提：prompt 含「# 选择标准」且「# 标签列表」（与评分腿的 stand
-    锚「评分标准（1-5）：」互斥）。候选 tag_id = `_CLOSED_TAG_RE` 解析
-    「# 标签列表」到「# 影视内容」节（tag_block 多目录候选块渲染，与
-    评分腿同款行格式）；
-    K 取目标段（# 目标…# 选择标准）里「最能代表这部作品的 N 个标签」，
-    取不到按 0（产出空数组——与解析端「数量 = K」契约仍相符）。
-
-    - 选取：按哈希键 `direct|{run_id}|{tag_id}` 升序取前 K 个，输出顺序
-      即 mock 的「相关程度从高到低」；哈希键只掺 run_id 与 tag_id，同一
-      run 下选择稳定，换 run 换选择。
-    - 理由：`mock 直选理由：{tag_id}（{scene_id}）`——场景按
-      `direct_scene|{run_id}|{tag_id}` 从 `_parse_scenes` 的真实场景行里
-      确定性选一条（与评分腿同一取法），无场景行时省略括号。
-    """
-    goal = (text.partition(_SCORER_GOAL_HEADER)[2]
-            .partition(_DIRECT_STAND_HEADER)[0])
-    section = (text.partition(_SCORER_TAGS_HEADER)[2]
-               .partition(_DIRECT_CONTENT_HEADER)[0])
-    match = _DIRECT_K_RE.search(goal)
-    k = int(match.group(1)) if match else 0
-    scenes = _parse_scenes(text)
-    ranked = sorted(
-        (tag_id for tag_id, _tag_name in _CLOSED_TAG_RE.findall(section)),
-        key=lambda tag_id: _hash_unit(f"direct|{run_id}|{tag_id}"))
-    items = []
-    for tag_id in ranked[:k]:
-        reason = f"mock 直选理由：{tag_id}"
-        if scenes:
-            scene = scenes[int(_hash_unit(
-                f"direct_scene|{run_id}|{tag_id}") * len(scenes))]
-            reason = f"mock 直选理由：{tag_id}（{scene['scene_id']}）"
-        items.append({"tag_id": tag_id, "reason": reason})
     return {"tags": items}
 
 
@@ -629,21 +572,17 @@ class MockLLMClient:
             out = _websearch_output(text)
         elif "整体重排" in text:
             # LLM 重排契约（闭环策略化 T6）：「整体重排」为 RERANK_GOAL
-            # 独有锚（评分/直选 prompt 均无此句）
+            # 独有锚（评分 prompt 无此句）
             out = _rerank_output(text, run_id)
         elif "# 输出格式" in text and "JSON 数组" in text:
             # LLM 召回无 reason 契约（闭环策略化 T4/T6）：裸数组输出
-            # 格式段独有「JSON 数组」字样（评分/直选为 JSON 对象）
+            # 格式段独有「JSON 数组」字样（评分为 JSON 对象）
             out = _llm_recall_output(text, run_id)
-        elif _DIRECT_STAND_HEADER in text and _SCORER_TAGS_HEADER in text:
-            # 整库直选对照臂（「# 选择标准」+「# 标签列表」双锚——与评分腿
-            # 的 stand 锚「评分标准（1-5）：」互斥，置于评分腿分流之前）
-            out = _direct_output(text, run_id)
         elif _SCORER_STAND_HEADER in text and _SCORER_TAGS_HEADER in text:
             # 评分腿双锚（system 评分标准段节头 + user 末尾候选块——五槽
             # 模板退役后评分腿唯此一形态）——闭环多腿评分腿的生成契约
-            # （closed 的另一契约是上一分支的整库直选；模式 A 已退役，v4
-            # 形态 prompt 落默认空输出）
+            # （模式 A 已退役，v4 形态 prompt 与直选形态 prompt 均落默认
+            # 空输出——整库直选臂 2026-12-29 退役、mock 分流 2027-01 清扫）
             out = _scorer_output(text, run_id)
         else:
             out = {"tags": []}
