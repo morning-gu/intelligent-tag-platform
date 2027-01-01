@@ -28,11 +28,11 @@ open 的 review/rereview/diagnostics 全链路不存在。
 `{"directories": [dirName, …], "tags": {movieId: {dirName: [tagName,
 …]}}, "mismatched": […]}` 快照，报告比对与 retry 重建共用。
 
-**单片结果行（v6）**：`WebSearchMovieResult.directories` 按目录分组
+**单片结果行**：`WebSearchMovieResult.directories` 按目录分组
 （produce 审计条目为序 + 标签自带 dir_id 兜底归组），条目带
-keyword_source/keywords/queries/hit_count/elapsed_ms（v6 审计键）与
-tags/dropped/note——v5 行没有 keyword_source 等键，报告按该键判漏斗
-口径（funnel None）。
+queries/hit_count/elapsed_ms（v7 审计键，v5 行没有）与
+tags/dropped/note——报告按 tool_rounds 键判漏斗
+口径（v5 行 funnel None）。
 
 **producer 注入**：registry 单例 `WebSearchProducer()` 无 run 级 settings；
 本服务起跑时按 run 级 settings 副本构造新实例并 `dataclasses.replace`
@@ -154,12 +154,12 @@ class WebSearchMovieResult:
 
     - `directories`：按目录分组的产出（`_movie_directories` 组装，以
       produce 审计条目为序）：条目含 `dir_id`/`dir_name`/`note`/`tags`
-      /`dropped` 与 v6 流程的 `keyword_source`/`keywords`/`queries`/
-      `hit_count`/`elapsed_ms`；`tags` 行 `{"tag_id","tag_name",
+      /`dropped` 与 v7 流程的 `tool_rounds`/`tool_round_count`/`queries`
+      /`hit_count`/`elapsed_ms`；`tags` 行 `{"tag_id","tag_name",
       "tag_type","origin","reason","evidence":[{"description","url"}]}`，
-      `dropped` 行 `{"tag_id","tag_name","reason","cause"}`（v6 审计
-      过滤）。v5 行的条目没有 keyword_source/keywords/elapsed_ms 键
-      （报告按该键判漏斗口径）；
+      `dropped` 行 `{"tag_id","tag_name","reason","cause"}`（归纳审计
+      过滤）。v5 行的条目没有 tool_rounds/elapsed_ms 等键
+      （报告按 tool_rounds 键判漏斗口径）；
     - `ok=False` 时 `error` 记最后一次 produce 异常（含异常类型名），
       directories 清空（半截产出不可信）；ok 片没有任何目录条目时
       （producer 提前返回）逐目录合成零产出条目——真值非空目录的召回
@@ -256,10 +256,10 @@ def _movie_directories(produced: list[ProducedTag], audit: dict,
     审计里没有条目的目录（测试替身、旧形态——Review Focus）按标签自带
     `dir_id` 补一个只含 `tags` 的条目，否则指标会凭空少算。
 
-    审计条目的 v6 专属键（keyword_source/keywords/elapsed_ms）与双发
+    审计条目的 v7 专属键（tool_rounds/tool_round_count/elapsed_ms）与双发
     审计键（ai_queries/search_error/second_hop）只在条目真的带了该
     键时透传——v5 审计条目没有它们，结果行因此也没有（报告按
-    keyword_source 键判漏斗口径）。`note` 取审计条目的
+    tool_rounds 键判漏斗口径）。`note` 取审计条目的
     skipped_reason / dir_error（运行器没有 note 直传渠道）。
     `dir_names`（dir_id → 目录名）来自起跑库快照：审计条目缺 dir_name
     或补条目时回填，无映射 → 空串。
@@ -300,7 +300,7 @@ def _movie_directories(produced: list[ProducedTag], audit: dict,
         # （finalize_tools_stripped/post_finalize_tool_calls——2026-12-25
         # 指令遵循修复的量化口径）同一口径：带键即透传。
         for key in ("ai_queries", "search_error", "second_hop",
-                    "keyword_source", "keywords", "elapsed_ms",
+                    "elapsed_ms",
                     "tool_rounds", "tool_round_count",
                     "finalize_tools_stripped", "post_finalize_tool_calls",
                     "forced_finalize", "parse_retried", "citation_retried"):
@@ -323,8 +323,8 @@ def _empty_directories(job: "_WebSearchJob", note: str) -> list[dict]:
     设计口径「真值非空而产出为空 → 精确率记空、召回率 0」落不了地。合成
     条目与正常条目同形（tags/dropped 空、queries/hit_count 无检索为 None、
     note 取资产级 skipped_reason，缺省空串；双发审计键同为 None/缺省，
-    与 v5 正常条目一致）；v6/v7 run 补 null/空 的流程专属
-    键，v5 run 不带（漏斗按 keyword_source/tool_rounds 键判口径，不得被
+    与 v5 正常条目一致）；v7 run 补 null/空 的流程专属
+    键，v5 run 不带（漏斗按 tool_rounds 键判口径，不得被
     合成条目误开）。目录清单取 run 真值快照的 directories（dir_id 经
     起跑库快照回查，无同名目录 → 空串）。
     """
@@ -334,7 +334,6 @@ def _empty_directories(job: "_WebSearchJob", note: str) -> list[dict]:
     ids_by_name: dict[str, str] = {}
     for directory in job.context.library.dirs():
         ids_by_name.setdefault(directory.dir_name, directory.dir_id)
-    is_v6 = job.context.policy.websearch_flow == "v6"
     is_v7 = job.context.policy.websearch_flow == "v7"
     entries: list[dict] = []
     for name in gt_dirs:
@@ -347,9 +346,6 @@ def _empty_directories(job: "_WebSearchJob", note: str) -> list[dict]:
             "tags": [],
             "dropped": [],
         }
-        if is_v6:
-            entry.update({"keyword_source": None, "keywords": [],
-                          "elapsed_ms": None})
         if is_v7:
             entry.update({"tool_rounds": [], "tool_round_count": 0,
                           "elapsed_ms": None})
@@ -586,15 +582,10 @@ class WebSearchEvalService:
             "policy": {key: value for key, value in asdict(context.policy).items()
                        if key != "generation_batch"},
             # prompt 口径版本按流程开关取（v5 起跑记 websearch-v5，不读
-            # producer 类属性——那只是缺省流程的版本）；keyword_source 是
-            # v6 专属口径（v5 无关键字来源、v7 检索词由模型自主决定），
-            # 只 v6 run 落该键
+            # producer 类属性——那只是缺省流程的版本）
             "prompt": {"mode": "websearch",
                        "version": flow_prompt_version(context.policy),
-                       "flow": context.policy.websearch_flow,
-                       **({"keyword_source":
-                           context.policy.websearch_keyword_source}
-                          if context.policy.websearch_flow == "v6" else {})},
+                       "flow": context.policy.websearch_flow},
             "llm_model": getattr(self._llm, "model", ""),
             "embedding_model": getattr(self._embedder, "name", ""),
             # 在途 LLM 预算留痕（eval-concurrent 2026-12，spec §4.1）：起跑
@@ -888,8 +879,8 @@ class WebSearchEvalService:
 
         每次尝试：load（数据集快照根）→ build_spec（起跑装配快照渲染，
         纯内存零 DB）→ produce（不写库；协议无 session 形参——producer
-        本不落库）。produce 传空 audit_out 收目录审计条目（v6 漏斗与
-        keyword_source 口径），产出经 `_movie_directories` 按目录分组；
+        本不落库）。produce 传空 audit_out 收目录审计条目（漏斗口径），
+        产出经 `_movie_directories` 按目录分组；
         ok 片没有任何目录条目时（producer 提前返回，如片名为空）逐目录
         合成零产出条目（`_empty_directories`——真值非空目录的召回如实
         记 0）。produce 失败清空产出（半截产出不可信）。内容从起跑快照

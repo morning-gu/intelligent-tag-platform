@@ -27,6 +27,7 @@ from conftest import MOCK_EMBEDDER, MOCK_LLM
 from tagplatform.capabilities.llm.client import LLMResponse
 from tagplatform.services.generation import GenerationPolicy, GenerationSpec
 from tagplatform.services.generation.closed.parse import LLMParseError
+from tagplatform.services.generation.websearch.parse import CAUSE_CITATION
 from tagplatform.services.generation.websearch.prompts import (
     BOCHA_SEARCH_TOOL_SCHEMA,
     BAIDU_SEARCH_TOOL_SCHEMA,
@@ -615,6 +616,54 @@ def test_v7_dir_without_tags_skipped(content_fixture):
                       audit=audit)
     assert out == [] and calls == [] and llm.turns == []
     assert audit["directories"][0]["skipped_reason"] == "目录下没有标签"
+
+
+def test_v7_each_tag_evidence_is_only_its_cited_hits(content_fixture):
+    _seed_library_v7()
+    pages = [_page("示例电影", "获奖资料", "https://example.test/a"),
+             _page("示例电影", "来源资料", "https://example.test/b")]
+    out = _produce_v7(content_fixture, _routing_transport(pages, calls=[]),
+                      _AgentLLM(), audit={})
+    assert out
+    for tag in out:
+        urls = [e.url for e in tag.evidence]
+        cited = {int(n) for n in re.findall(r"\[(\d+)\]", tag.generation_reason)}
+        assert urls == [pages[i - 1]["url"] for i in sorted(cited)]
+
+
+def test_v7_dropped_tags_recorded_in_audit(content_fixture):
+    _seed_library_v7()
+
+    class _UncitedFinalizeLLM(_AgentLLM):
+        def complete(self, messages, run_id, json_mode=True):
+            if any(m.get("role") == "tool" for m in messages):
+                content = json.dumps({"tags": [{
+                    "tag_id": "tag_horse", "tag_name": "第58届金马奖最佳影片",
+                    "reason": "资料在手但忘了写引用"}]}, ensure_ascii=False)
+                return LLMResponse(content=content, usage={}, raw={}, ok=True)
+            return super().complete(messages, run_id)
+
+    audit: dict = {}
+    pages = [_page("示例电影", "《示例电影》获奖记录。")]
+    out = _produce_v7(content_fixture, _routing_transport(pages, calls=[]),
+                      _UncitedFinalizeLLM(), audit=audit)
+    assert out == []
+    award = audit["directories"][0]
+    assert [(d["tag_id"], d["cause"]) for d in award["dropped"]] == [
+        ("tag_horse", CAUSE_CITATION)] * 2  # 首次交稿与引用补救各一条
+    assert award["citation_retried"] is True
+
+
+def test_v7_policy_dir_ids_limits_targets(content_fixture):
+    _seed_library_v7()
+    audit = {}
+    pages = [_page("示例电影", "《示例电影》翻拍自既有剧本。")]
+    out = _produce_v7(content_fixture, _routing_transport(pages, calls=[]),
+                      _AgentLLM(), GenerationPolicy(dir_ids=["dir_content"]),
+                      audit=audit)
+    assert [d["dir_id"] for d in audit["directories"]] == ["dir_source"]
+    assert audit["target_dir_count"] == 1
+    assert out and all(t.dir_id == "dir_source" for t in out)
 
 
 def test_v7_cross_round_hit_numbering(content_fixture):

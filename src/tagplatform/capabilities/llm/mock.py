@@ -18,11 +18,10 @@ closed 生成统一走模式 D 的评分腿 prompt（system/user 消息结构）
   逐目录二分——分类目录（含 `## 分类规则` 节）按候选行 tag_id + 片名哈希
   确定性选中，新词目录（含 `## 新词生成规则` 节）按片名哈希确定性产出
   含届次/年份数字的目录主题模拟名称（目录名取自 prompt 的目标目录节，
-  不与任何特定目录主题绑定）。v6 增量（关键字检索 + 引用取证，两标志
-  节互不为 v5 前缀）：`## 联网搜索关键字生成` 固定返回「目录名+记录/
-  名单」两条关键字；`## 联网搜索标签归纳` 按 `- 标签：` 清单行 + `- [n]`
+  不与任何特定目录主题绑定）；`## 联网搜索智能体`（v7 function calling）
+  首轮发 bocha_search 工具调用、检索轮按 `- 标签：` 清单行 + `- [n]`
   资料行数确定性产出带引用的归纳行（第一个标签必产出、其余按哈希，
-  泛化值写「第N届模拟{标签名}奖」，末位标签补一条无引用行覆盖过滤路径）。
+  泛化值写「第N届模拟{标签名}奖」）。
 - 模式 D（scorer 评分腿，材料渲染方案 Task 5 起 system/user 消息结构；
   闭环多腿评分腿的生成契约）：prompt 含「# 标签列表」（user 末尾候选
   块）且 system 评分标准段以
@@ -408,18 +407,11 @@ def _websearch_output(text: str) -> dict:
     return {"tags": names}
 
 
-# ---- v6（关键字检索 + 引用取证）分支 ----
-
-# v6 两种调用的分流标志（services/generation/websearch/prompts.py 的
-# WEBSEARCH_KEYWORD_MARKER / WEBSEARCH_SUMMARY_MARKER 逐字对齐；capabilities
-# 不得反向依赖 services，故常量就地复制）。注意均不以 v5 标志节
-# （「## 联网搜索标签生成」）为前缀，分支天然互斥。
-_WEBSEARCH_KEYWORD_MARKER = "## 联网搜索关键字生成"
-_WEBSEARCH_SUMMARY_MARKER = "## 联网搜索标签归纳"
-# v6 目录标签清单行（prompts.V6_TAG_LINE_TEMPLATE 渲染，逐字对齐解析）：
-# `- 标签：{tag_id}｜{tag_name}｜{tag_type}｜{description}`
+# 目录标签清单行 / 检索资料行（services/generation/websearch/prompts.py 的
+# V6_TAG_LINE_TEMPLATE / _hit_line 渲染，逐字对齐解析；capabilities 不得
+# 反向依赖 services，故正则就地复制）：
+# `- 标签：{tag_id}｜{tag_name}｜{tag_type}｜{description}`、`- [n] 标题｜摘要（链接）`
 _V6_TAG_LINE_RE = re.compile(r"^- 标签：(.+?)｜(.+?)｜(.+?)｜(.*)$", re.MULTILINE)
-# 检索资料行（prompts._hit_line 渲染）：`- [n] 标题｜摘要（链接）`
 _V6_HIT_LINE_RE = re.compile(r"^- \[\d+\]", re.MULTILINE)
 
 
@@ -446,7 +438,7 @@ def _websearch_v7_messages(messages: list[dict], title: str) -> dict:
       行；无资料行按空产出（模型口径：资料里没有依据不产出）；有资料行
       时从首条 user 消息的 `- 标签：` 清单行确定性产出——第一个标签必
       产出（理由引 [1]），其余按 `_hash_unit("websearch-v7|" + 片名 +
-      tag_id) < 0.5` 决定，泛化值写「第N届模拟{标签名}奖」（v6 归纳同款）。
+      tag_id) < 0.5` 决定，泛化值写「第N届模拟{标签名}奖」。
     """
     initial = str(messages[0]["content"])
     tool_messages = [m for m in messages if m.get("role") == "tool"]
@@ -477,53 +469,6 @@ def _websearch_v7_messages(messages: list[dict], title: str) -> dict:
         if index == 0 or _hash_unit(key) < 0.5:
             rows.append({"tag_id": tag_id, "tag_name": name,
                          "reason": f"模拟依据[1]"})
-    return {"tags": rows}
-
-
-def _websearch_v6_keywords(text: str) -> dict:
-    """v6 关键字生成：目录名 +「记录 / 名单」两个关键字（确定性）。
-
-    目录名取 prompt 的目标目录节（_WEBSEARCH_DIR_RE）；真实模型按 prompt
-    规则产出 2-5 个关键字，mock 固定两条即可驱动「一条关键字检索一次」
-    的 producer 路径。
-    """
-    dir_match = _WEBSEARCH_DIR_RE.search(text)
-    dir_name = dir_match.group(1) if dir_match else ""
-    return {"keywords": [f"{dir_name}记录", f"{dir_name}名单"]}
-
-
-def _websearch_v6_summary(text: str) -> dict:
-    """v6 标签归纳：按标签清单行 + 资料行数确定性产出。
-
-    - 有资料行时第一个标签必产出（理由引 [1]），其余标签按
-      `_hash_unit("websearch-v6|" + 片名 + tag_id) < 0.5` 决定是否产出；
-    - 泛化值标签的 tag_name 写 `第{N}届模拟{标签名}奖`（N 由同一哈希采样
-      20–59 届）——覆盖「实际值 ≠ 泛化标签名」的解析口径；
-    - 产出理由按行序循环引用资料编号（第一个标签恒引 [1]），producer 的
-      「每条标签证据只取其引用资料」路径因此有非 [1] 的引用可测；
-    - 最后一个标签额外按同一哈希 < 0.35 产出一条理由不含引用的行——
-      被 parse_websearch_summary 以「未引用有效资料」过滤，覆盖过滤路径；
-    - 无资料行时返回空数组（prompt 规则：资料里没有依据不产出）。
-    """
-    match = _WEBSEARCH_TITLE_RE.search(text)
-    title = match.group(1) if match else ""
-    hit_count = len(_V6_HIT_LINE_RE.findall(text))
-    if hit_count == 0:
-        return {"tags": []}
-    rows: list[dict] = []
-    tags = _V6_TAG_LINE_RE.findall(text)
-    for index, (tag_id, tag_name, tag_type, _description) in enumerate(tags):
-        key = "websearch-v6|" + title + tag_id
-        name = tag_name
-        if tag_type == "val_generalized":
-            name = f"第{20 + int(_hash_unit(key) * 40)}届模拟{tag_name}奖"
-        if index == 0 or _hash_unit(key) < 0.5:
-            ref = (index % hit_count) + 1
-            rows.append({"tag_id": tag_id, "tag_name": name,
-                         "reason": f"模拟依据[{ref}]"})
-        if index == len(tags) - 1 and _hash_unit(key) < 0.35:
-            rows.append({"tag_id": tag_id, "tag_name": name,
-                         "reason": "模拟无引用依据"})
     return {"tags": rows}
 
 
@@ -573,15 +518,9 @@ class MockLLMClient:
             out = {"results":[dict(candidate=a,same=a==b) for a,b in pairs]}
         elif _CLOSED_VERIFY_MARKER in text:
             out = _closed_verify_output(text, messages)
-        elif first_message.startswith(_WEBSEARCH_KEYWORD_MARKER):
-            # v6 关键字生成（置于 v5 联网分支之前，两个标志节互不为前缀）
-            out = _websearch_v6_keywords(text)
         elif first_message.startswith(_WEBSEARCH_V7_MARKER):
             # v7 智能体（function calling）：首轮发工具调用、检索轮交稿
             out = _websearch_v7_messages(messages, _title_of(text))
-        elif first_message.startswith(_WEBSEARCH_SUMMARY_MARKER):
-            # v6 标签归纳
-            out = _websearch_v6_summary(text)
         elif first_message.startswith(_WEBSEARCH_MARKER):
             out = _websearch_output(text)
         elif "整体重排" in text:

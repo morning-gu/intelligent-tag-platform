@@ -8,7 +8,7 @@
   再平均（不是由平均 P/R 推回）；
 - 漏斗：kept = 全部产出标签数、raw = kept + 被过滤条数、tag_valid =
   kept + 过滤原因不等于 CAUSE_CITATION 的条数；目录条目都没有
-  keyword_source 键（v5 行）→ funnel None。
+  tool_rounds 键（v5 行）→ funnel None。
 
 真值形态（Task 7）：`{"directories": [dirName, …], "tags":
 {movieId: {dirName: [tagName, …]}}, "mismatched": [{"dir_name", "tag_name"}]}`
@@ -38,20 +38,19 @@ def _tag(item):
             "reason": None, "evidence": []}
 
 
-def _dir_entry(dir_name, tags, dropped=(), *, flow="v6"):
-    """目录条目（v6 形态；flow="v5" 不带 keyword_source/keywords/elapsed_ms）。"""
+def _dir_entry(dir_name, tags, dropped=(), *, flow="v7"):
+    """目录条目（v7 形态；flow="v5" 不带 tool_rounds/elapsed_ms）。"""
     item = {"dir_id": f"dir-{dir_name}", "dir_name": dir_name,
             "queries": [], "hit_count": 0, "note": "",
             "tags": [_tag(tag) for tag in tags],
             "dropped": list(dropped)}
-    if flow == "v6":
-        item["keyword_source"] = "custom"
-        item["keywords"] = []
+    if flow == "v7":
+        item["tool_rounds"] = []
         item["elapsed_ms"] = 5
     return item
 
 
-def _row(tt, ok=True, error=None, flow="v6", **dirs):
+def _row(tt, ok=True, error=None, flow="v7", **dirs):
     """构造单片结果行：dirs = {目录名: (产出标签清单, 被过滤行清单)}。
 
     标签项为名称字符串或 (名称, tag_type) 二元组；ok=False 的失败行
@@ -105,7 +104,8 @@ def test_failed_movie_and_dropped_tags_do_not_count():
 
 
 def test_funnel_is_none_for_v5_rows():
-    """目录条目没有 keyword_source 键（v5 行）→ funnel None（漏斗是 v6 口径）。"""
+    """目录条目没有 tool_rounds 键（v5 固定调用行）→ funnel None（漏斗是
+    v7 口径）。"""
     report = assemble_websearch_report(
         [_row("tt1", flow="v5",
               **{"获奖情况/荣誉": (["第33届金鸡奖最佳影片"], [])})],
@@ -213,13 +213,13 @@ def test_mismatched_gt_tags_passthrough():
     assert no_gt["funnel"] == {"raw": 1, "tag_valid": 1, "kept": 1}
 
 
-def test_calibre_records_flow_and_keyword_source():
-    """calibre 增加 flow / keyword_source（meta["prompt"] 口径留痕）。"""
+def test_calibre_records_flow_only():
+    """calibre 记 flow（meta["prompt"] 口径留痕）；关键字来源键不再输出。"""
     report = assemble_websearch_report(
         [_row("tt1", **{"素材来源": (["小说改编"], [])})],
         {"status": "succeeded", "done": 1, "total": 1,
-         "prompt": {"mode": "websearch", "version": "websearch-v6",
-                    "flow": "v6", "keyword_source": "custom"}}, gt=GT)
-    assert report["calibre"]["flow"] == "v6"
-    assert report["calibre"]["keyword_source"] == "custom"
-    assert report["calibre"]["prompt_version"] == "websearch-v6"
+         "prompt": {"mode": "websearch", "version": "websearch-v7",
+                    "flow": "v7"}}, gt=GT)
+    assert report["calibre"]["flow"] == "v7"
+    assert "keyword_source" not in report["calibre"]
+    assert report["calibre"]["prompt_version"] == "websearch-v7"

@@ -13,10 +13,12 @@ mode，读取表空置但设施保留），而本模式声明 `builds_prompt = T
 （自拼多段消息、含检索结果与库内词表），执行器装配时不会去取库模板。
 因此文案以本模块私有常量就地维护，改文案 = 改本文件。
 
-v6 增量（关键字检索 + 引用取证）：关键字生成与标签归纳两段独立
-prompt（标志行 `WEBSEARCH_KEYWORD_MARKER` / `WEBSEARCH_SUMMARY_MARKER`），
-标签清单按 `V6_TAG_LINE_TEMPLATE` 渲染（含 tag_type），归纳资料沿用
-`_hit_line` 的 `- [n]` 编号行供模型引用。文案就地维护的思路不变。
+v7 增量（function calling 智能体）：初始消息
+`build_websearch_agent_messages` 复用归纳侧的标签清单行格式
+（`V6_TAG_LINE_TEMPLATE`，含 tag_type）与归纳规则/输出契约常量
+（`_V6_SUMMARY_RULE_LINES` / `_OUTPUT_FORMAT_LINES_SUMMARY`）——v7 只换
+「资料从哪来」（模型自主调工具逐轮带回），产出契约与归纳解析同改。
+文案就地维护的思路不变。
 
 组装用列表拼接而非 `str.format`：输出契约里全是字面花括号，拼接从根上
 避免转义漏写。
@@ -77,28 +79,12 @@ _OUTPUT_FORMAT_LINES_NEWWORD = [
 ]
 
 
-# ---- v6（关键字生成 + 标签归纳）----
+# ---- 归纳产出契约（v7 智能体交稿与引用补救共用）----
 
-#: v6 关键字生成分支的伪 LLM 分流标志（mock.py 逐字对齐，改动需同改两侧）
-WEBSEARCH_KEYWORD_MARKER = "## 联网搜索关键字生成"
-
-#: v6 标签归纳分支的伪 LLM 分流标志（mock.py 逐字对齐，改动需同改两侧）
-WEBSEARCH_SUMMARY_MARKER = "## 联网搜索标签归纳"
-
-#: v6 口径版本（落 generation_task.prompt_version）
-WEBSEARCH_V6_PROMPT_VERSION = "websearch-v6"
-
-#: v6 目录标签清单行的格式（tag_type 写库内原值；mock.py 逐字对齐解析）
+#: 目录标签清单行的格式（tag_type 写库内原值；mock.py 逐字对齐解析）
 V6_TAG_LINE_TEMPLATE = "- 标签：{tag_id}｜{tag_name}｜{tag_type}｜{description}"
 
-#: v6 关键字解析重试提示：描述的输出形状必须与 parse.parse_websearch_keywords 同改
-WEBSEARCH_KEYWORD_RETRY_HINT = (
-    "\n\n上一次输出无法解析：请只输出一个 JSON 对象（以 { 开头、以 } 结尾），"
-    '含 "keywords" 一个字符串数组键（2 到 5 个检索关键字）。'
-    "不要输出解释文字或 Markdown 代码块。"
-)
-
-#: v6 归纳解析重试提示：描述的输出形状必须与 parse.parse_websearch_summary 同改
+#: 归纳解析重试提示：描述的输出形状必须与 parse.parse_websearch_summary 同改
 WEBSEARCH_SUMMARY_RETRY_HINT = (
     "\n\n上一次输出无法解析：请只输出一个 JSON 对象（以 { 开头、以 } 结尾），"
     '含 "tags" 一个数组键；每行元素是 {"tag_id": "标签清单里的 tag_id", '
@@ -106,7 +92,7 @@ WEBSEARCH_SUMMARY_RETRY_HINT = (
     "不要输出解释文字或 Markdown 代码块。"
 )
 
-#: v6 归纳引用重试提示：产出格式合法但存在「未引用有效资料」被过滤的行
+#: 归纳引用重试提示：产出格式合法但存在「未引用有效资料」被过滤的行
 #: （结构合法不触发 LLMParseError，需专项补救——producer 检测到
 #: CAUSE_CITATION 后追加，模型补写 [n] 重交一次；与解析重试共用一次配额）
 WEBSEARCH_CITATION_RETRY_HINT = (
@@ -115,33 +101,6 @@ WEBSEARCH_CITATION_RETRY_HINT = (
     '过滤的标签，输出一个 JSON 对象：{"tags": [...]}，格式同前；'
     "已通过校验的标签不要重复输出。"
 )
-
-_V6_KEYWORD_ROLE_LINES = [
-    "你是影视内容标签专家。为指定标签目录设计联网检索关键字，帮助找到",
-    "能佐证该影片标签的资料。",
-]
-
-_V6_KEYWORD_RULE_LINES = [
-    "## 关键字规则",
-    "a) 设计 2 到 5 个检索关键字，每个不超过 12 个字；",
-    "b) 关键字是资料里会出现的词（奖项名、名单、来源类型等），不是长句，"
-    "也不要把片名放进关键字；",
-    "c) 关键字贴合目录说明与标签清单，能覆盖不同的标签方向；",
-    "d) 不生成「提名」「入围」「候选」类关键字——它们会拉回提名名单页，"
-    "而目录口径只认实际获奖/实际来源。",
-]
-
-_OUTPUT_FORMAT_LINES_KEYWORD = [
-    "## 输出格式",
-    "只输出一个 JSON 对象：",
-    '{"keywords": ["关键字1", "关键字2"]}',
-    "没有合适的关键字用空数组。不要输出任何其他文字。",
-]
-
-_V6_SUMMARY_ROLE_LINES = [
-    "你是影视内容标签专家。本任务只依据下方联网检索资料，为指定标签目录",
-    "归纳标签。不得凭猜测编造，也不得为凑数硬凑。",
-]
 
 _V6_SUMMARY_RULE_LINES = [
     "## 归纳规则",
@@ -184,7 +143,7 @@ MAX_TOOL_ROUNDS_V7 = 8
 #: 博查搜索的工具定义（OpenAI function calling 形态）。参数面只开
 #: query/max_results：站点限定（include/sites）由 producer 按
 #: settings.search_include_sites 统一补默认（模型不感知部署配置）；
-#: mode 恒 web（AI 双发是 v5/v6 增强层，v7 不保留——何时检索、搜什么
+#: mode 恒 web（AI 双发是 v5 增强层，v7 不保留——何时检索、搜什么
 #: 由模型自主决定）。schema 与 bocha_search.execute 的校验对齐。
 BOCHA_SEARCH_TOOL_SCHEMA = {
     "type": "function",
@@ -353,7 +312,7 @@ _V7_TOOL_RULE_LINES = [
     "交稿；交稿后再调用工具无效。",
 ]
 
-#: 交稿轮解析失败的重试提示：输出契约与 v6 归纳相同，复用
+#: 交稿轮解析失败的重试提示：输出契约与归纳交稿相同，复用
 #: WEBSEARCH_SUMMARY_RETRY_HINT（以独立 user 消息追加）。
 
 #: 轮次到上限仍想调工具时的强制交稿提示（producer 回填）
@@ -386,10 +345,10 @@ def build_websearch_agent_messages(
     """v7 智能体初始消息（单条 user）：目录与标签清单 + 工具规则 + 交稿契约。
 
     检索资料不在初始消息里——由模型自主调工具逐轮带回（`role=tool`
-    消息回填，producer 侧循环）。标签清单沿用 v6 行格式（`_v6_tag_line`，
-    mock 分流逐字对齐）；产出规则与交稿契约复用 v6 归纳的常量（v7 只换
-    「资料从哪来」：v6 是 producer 预检索拼接进 prompt，v7 是模型自主
-    检索）。产出契约与 parse.parse_websearch_summary 同改。
+    消息回填，producer 侧循环）。标签清单沿用归纳侧行格式
+    （`_v6_tag_line`，mock 分流逐字对齐）；产出规则与交稿契约复用归纳
+    常量（`_V6_SUMMARY_RULE_LINES` / `_OUTPUT_FORMAT_LINES_SUMMARY`）。
+    产出契约与 parse.parse_websearch_summary 同改。
     """
     lines = list(_V7_ROLE_LINES)
     lines += ["", "## 影片", f"《{title}》", ""]
@@ -508,98 +467,22 @@ def build_websearch_newword_prompt(
     return "\n".join(lines)
 
 
-def build_websearch_keyword_prompt(
-    title: str,
-    *,
-    dir_name: str,
-    description: str,
-    tags: Sequence[TagDef],
-) -> str:
-    """v6 关键字生成 prompt：按目录标签清单设计 2-5 个检索关键字。
-
-    检索资料节没有（此调用发生在检索之前）；片名进 prompt 仅用于"关键字
-    不含片名"的约束。产出契约与 parse.parse_websearch_keywords 同改。
-    """
-    lines = [WEBSEARCH_KEYWORD_MARKER]
-    lines += _V6_KEYWORD_ROLE_LINES
-    lines += ["", "## 影片", f"《{title}》", ""]
-    lines += ["## 目标目录", f"{dir_name}"]
-    if description:
-        lines += ["", f"目录说明：{description}"]
-    lines.append("")
-    lines.append("## 目录标签清单")
-    if tags:
-        lines += [_v6_tag_line(tag) for tag in tags]
-    else:
-        lines.append("（该目录暂无标签，请按目录说明设计通用关键字。）")
-    lines.append("")
-    lines += _V6_KEYWORD_RULE_LINES
-    lines.append("")
-    lines += _OUTPUT_FORMAT_LINES_KEYWORD
-    return "\n".join(lines)
-
-
-def build_websearch_summary_prompt(
-    title: str,
-    *,
-    dir_name: str,
-    description: str,
-    hits: Sequence[SearchHit],
-    tags: Sequence[TagDef],
-    enumerate_hint: bool = False,
-) -> str:
-    """v6 标签归纳 prompt：资料按 `[n]` 编号，模型输出 tag_id + tag_name +
-    reason（reason 引用资料编号）。
-
-    资料行沿用 `_hit_line` 的 `- [{index}] 标题｜摘要（链接）`（编号在本次
-    目录调用内有效）；调用方保证 hits 与 tags 非空（零命中目录不调模型、
-    无标签目录直接跳过）。`enumerate_hint=True` 在资料节前插「逐项枚举
-    核对」提示行（v6·定制二跳重问用，与 v5 二跳同款）。产出契约与
-    parse.parse_websearch_summary 同改。
-    """
-    lines = [WEBSEARCH_SUMMARY_MARKER]
-    lines += _V6_SUMMARY_ROLE_LINES
-    lines += ["", "## 影片", f"《{title}》", ""]
-    lines += ["## 目标目录", f"{dir_name}"]
-    if description:
-        lines += ["", f"目录说明：{description}"]
-    lines.append("")
-    lines.append("## 目录标签清单")
-    lines += [_v6_tag_line(tag) for tag in tags]
-    lines.append("")
-    lines.append("## 联网检索资料")
-    if enumerate_hint:
-        lines.append(_ENUMERATE_HINT_LINE)
-    lines += [_hit_line(index, hit) for index, hit in enumerate(hits, 1)]
-    lines.append("")
-    lines += _V6_SUMMARY_RULE_LINES
-    lines.append("")
-    lines += _OUTPUT_FORMAT_LINES_SUMMARY
-    return "\n".join(lines)
-
-
 __all__ = [
     "SOURCE_LINE_TEMPLATE",
     "V6_TAG_LINE_TEMPLATE",
     "WEBSEARCH_MARKER",
-    "WEBSEARCH_KEYWORD_MARKER",
-    "WEBSEARCH_SUMMARY_MARKER",
     "WEBSEARCH_V7_MARKER",
     "WEBSEARCH_PROMPT_VERSION",
-    "WEBSEARCH_V6_PROMPT_VERSION",
     "WEBSEARCH_V7_PROMPT_VERSION",
     "MAX_TOOL_ROUNDS_V7",
     "BOCHA_SEARCH_TOOL_SCHEMA",
     "BAIDU_SEARCH_TOOL_SCHEMA",
     "DOUBAN_AWARDS_TOOL_SCHEMA",
     "WEBSEARCH_RETRY_HINT",
-    "WEBSEARCH_KEYWORD_RETRY_HINT",
     "WEBSEARCH_SUMMARY_RETRY_HINT",
     "WEBSEARCH_CITATION_RETRY_HINT",
     "WEBSEARCH_V7_FORCE_FINALIZE_HINT",
     "build_websearch_classify_prompt",
     "build_websearch_newword_prompt",
-    "build_websearch_keyword_prompt",
-    "build_websearch_summary_prompt",
     "build_websearch_agent_messages",
 ]

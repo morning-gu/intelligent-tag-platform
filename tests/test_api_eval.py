@@ -3008,7 +3008,7 @@ _WEBSEARCH = "/api/v1/eval/websearch"
 
 class _CannedWebsearchProducer:
     """canned 产出替身（镜像 test_websearch_eval.py 的
-    FakeWebSearchProducer：canned 与联网夹具真值对齐 + v6 审计条目；类内
+    FakeWebSearchProducer：canned 与联网夹具真值对齐 + v7 审计条目；类内
     import 保持本文件顶部零新依赖）。"""
 
     mode = "websearch"
@@ -3053,8 +3053,8 @@ class _CannedWebsearchProducer:
         if audit_out is not None:
             audit_out["directories"] = [{
                 "dir_id": item["dir_id"], "dir_name": item["dir_name"],
-                "task_type": "summary", "keyword_source": "custom",
-                "keywords": [], "queries": [], "hit_count": 0,
+                "task_type": "summary", "tool_rounds": [],
+                "tool_round_count": 0, "queries": [], "hit_count": 0,
                 "elapsed_ms": 5, "skipped_reason": "", "dir_error": "",
                 "dropped": [], "tags": [],
             } for item in self._AUDIT_DIRS]
@@ -3119,7 +3119,7 @@ def test_websearch_run_end_to_end(client, monkeypatch):
     assert [d["dir_name"] for d in mrow["directories"]] == \
         ["获奖情况/荣誉", "素材来源"]
     award = mrow["directories"][0]
-    assert {"dir_id", "dir_name", "keyword_source", "keywords", "queries",
+    assert {"dir_id", "dir_name", "tool_rounds", "tool_round_count", "queries",
             "hit_count", "elapsed_ms", "note", "tags", "dropped",
             "n_gt", "n_produced", "hits", "missed", "false_positives",
             "precision", "recall", "f1"} <= set(award)

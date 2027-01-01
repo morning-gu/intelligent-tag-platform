@@ -713,17 +713,16 @@ def test_post_run_batch_and_web_memes_only_for_open_422(client, tmp_path):
 
 
 def test_post_run_websearch_flow_only_for_eval_422(client, tmp_path):
-    """websearch 打标任务只放行新流程（v6/v7 均可，缺省 v7）与定制关键
-    字：v5 / 生成词源仅评测任务可用（编排层 422）。"""
+    """websearch 打标任务只放行 v7：v5/v6 仅评测任务可用（编排层 422）。"""
     dataset_root = _write_dataset(tmp_path / "dataset")
     resp = _post_run(client, dataset_root, mode="websearch",
                      policy={"websearch_flow": "v5"})
     assert resp.status_code == 422 and "该配置仅评测可用" in resp.json()["detail"]
     resp = _post_run(client, dataset_root, mode="websearch",
-                     policy={"websearch_keyword_source": "generated"})
+                     policy={"websearch_flow": "v6"})
     assert resp.status_code == 422 and "该配置仅评测可用" in resp.json()["detail"]
-    # v6/v7 是打标任务可用的流程版本（不 422）
-    for flow in ("v6", "v7"):
+    # v7 是打标任务唯一可用的流程版本（不 422）
+    for flow in ("v7",):
         resp = _post_run(client, dataset_root, mode="websearch",
                          policy={"websearch_flow": flow})
         assert resp.status_code == 200, (flow, resp.text)

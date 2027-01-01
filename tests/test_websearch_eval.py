@@ -3,7 +3,7 @@
 夹具镜像 tests/test_open_eval.py（迷你 MovieTags 数据集 + 文件 DB + 联网
 夹具标签库 _WS_DIRS/_WS_TAGS），runner 契约测试不跑真管线：monkeypatch
 `websearch_service.WebSearchProducer` 名字把 producer 换成
-FakeWebSearchProducer 工厂（canned ProducedTag + v6 审计条目），管线行为
+FakeWebSearchProducer 工厂（canned ProducedTag + v7 审计条目），管线行为
 已有 test_generation_websearch.py 覆盖。真值为 Task 7 新格式
 gt/websearch.csv（movieId,dirName,tagName）。本测试无评审替身——联网
 搜索评测没有评审步骤（produce 统计型）。
@@ -114,7 +114,7 @@ def _web_evidence(index: int) -> Evidence:
 def _hit(tag_id: str, name: str = "命中标签", reason: str | None = None,
          *, dir_id: str = "dir_ws_source",
          tag_type: str = "val_fixed") -> ProducedTag:
-    """库内命中行（v6 产出契约：固定值/泛化值都 origin=catalog、tag_type
+    """库内命中行（归纳产出契约：固定值/泛化值都 origin=catalog、tag_type
     随库内标签——泛化值的 tag_name 是模型给出的实际值）。"""
     return ProducedTag(
         origin="catalog", tag_id=tag_id, tag_name=name, candidate_type=None,
@@ -131,19 +131,19 @@ _AUDIT_DIRS = (
 
 
 class FakeWebSearchProducer:
-    """WebSearchProducer 替身：canned 产出 + v6 审计条目 + 调用记录。
+    """WebSearchProducer 替身：canned 产出 + v7 审计条目 + 调用记录。
 
     - 记录每次 produce 的 (task_id, asset_id, run_id)——
       websearch 运行器无 audit 目录契约，无需镜像审计落盘；
-    - `audit_out` 传入且 `audit_on_produce` 为真时按 v6 形态填一个
+    - `audit_out` 传入且 `audit_on_produce` 为真时按 v7 形态填一个
       directories 列表（联网夹具库两目录，库序；tags 空列表——分组由
       运行器按产出标签的 dir_id 做）；`audit_on_produce=False` 模拟
       无审计条目的替身/旧形态（标签按自带 dir_id 归组）；
     - `gate` 非空时 produce 阻塞其上（busy/取消用例的时间窗）；
     - `fail_all` / `fail_tts` 注入 produce 失败（熔断用例，每次尝试都抛）。
 
-    canned 行按 v6 契约与缺省真值对齐：tt0000001 全命中（s1 + 奖项全名），
-    tt0000002 的奖项行届次 20/21 与真值不一致（漏检钉死列表级
+    canned 行按归纳产出契约与缺省真值对齐：tt0000001 全命中（s1 + 奖项
+    全名），tt0000002 的奖项行届次 20/21 与真值不一致（漏检钉死列表级
     recall=0.75 的差异项），其余影片各一条 s2（6 片数据集兜底）。
     """
 
@@ -187,8 +187,8 @@ class FakeWebSearchProducer:
         if audit_out is not None and self.audit_on_produce:
             audit_out["directories"] = [{
                 "dir_id": item["dir_id"], "dir_name": item["dir_name"],
-                "task_type": "summary", "keyword_source": "custom",
-                "keywords": [], "queries": [], "hit_count": 0,
+                "task_type": "summary", "tool_rounds": [],
+                "tool_round_count": 0, "queries": [], "hit_count": 0,
                 "elapsed_ms": 5, "skipped_reason": "", "dir_error": "",
                 "dropped": [], "tags": [],
                 "ai_queries": [f"《{item['dir_name']}》AI 查询"],
@@ -473,15 +473,11 @@ def test_run_completes_writes_directory_rows_and_metrics(websearch_setup):
     """跑完写盘六件（+ 运行中 live.json）；结果行按目录分组（审计序）、
     meta 带新格式真值快照与流程口径、报告按目录出指标——tt0000002 的
     奖项行届次 20/21 与真值不一致不命中，列表级 recall =
-    (1+0+1+1)/4 = 0.75。显式 v6：本用例锚定 keyword_source 口径（v7
-    缺省不带该键，见 test_run_completes_v7_flow_meta_prompt）。"""
-    from tagplatform.services.generation.base import GenerationPolicy
-
+    (1+0+1+1)/4 = 0.75。"""
     svc, fake = websearch_setup()
     run_id = svc.start("websearch", {"mode": "all"},
                        library=try_load_library(),
-                       library_xlsx_path="x.xlsx", wait=True,
-                       policy=GenerationPolicy(websearch_flow="v6"))
+                       library_xlsx_path="x.xlsx", wait=True)
     assert svc.get(run_id).status == "succeeded"
     d = _run_dir(svc, run_id)
     assert (d / "meta.json").exists()
@@ -503,8 +499,8 @@ def test_run_completes_writes_directory_rows_and_metrics(websearch_setup):
         ["获奖情况/荣誉", "素材来源"]
     award = movie1["directories"][0]
     assert award["dir_id"] == "dir_ws_award"
-    assert award["keyword_source"] == "custom"
-    assert award["keywords"] == [] and award["queries"] == []
+    assert award["tool_rounds"] == [] and award["tool_round_count"] == 0
+    assert award["queries"] == []
     assert award["hit_count"] == 0 and award["elapsed_ms"] == 5
     assert award["note"] == "" and award["dropped"] == []
     # 双发审计键透传（ai_queries/search_error/second_hop 原样进 raw 行）
@@ -568,8 +564,8 @@ def test_run_completes_writes_directory_rows_and_metrics(websearch_setup):
     # meta 口径快照（新格式真值 + 流程版本按 policy 取，不读 producer 类属性）
     meta = _read_meta(svc, run_id)
     assert meta["dataset"]["id"] == "websearch"
-    assert meta["prompt"] == {"mode": "websearch", "version": "websearch-v6",
-                              "flow": "v6", "keyword_source": "custom"}
+    assert meta["prompt"] == {"mode": "websearch", "version": "websearch-v7",
+                              "flow": "v7"}
     assert meta["gt"]["directories"] == ["获奖情况/荣誉", "素材来源"]
     assert meta["gt"]["tags"]["tt0000001"] == {
         "获奖情况/荣誉": ["第33届中国电影金鸡奖最佳故事片奖"],
@@ -630,15 +626,10 @@ def test_zero_output_movie_synthesizes_empty_directory_entries(websearch_setup):
     """ok 片零产出且无目录条目（producer 提前返回）→ 逐目录合成零产出条目
     （F2）：raw 行每真值目录一条、tags 空、note 取资产级 skipped_reason；
     报告把该片真值计为漏检——真值非空目录召回 0.0、精确率 None，目录召回
-    不再虚高（设计口径「真值非空而产出为空 → 精确率记空、召回率 0」）。
-    显式 v6：本用例锚定 v6 合成键口径（v7 见
-    test_zero_output_v7_run_synthesizes_v7_keys）。"""
-    from tagplatform.services.generation.base import GenerationPolicy
-
+    不再虚高（设计口径「真值非空而产出为空 → 精确率记空、召回率 0」）。"""
     svc, _ = websearch_setup(producer=_EarlyReturnProducer())
     run_id = svc.start("websearch", {"mode": "all"},
-                       library=try_load_library(), wait=True,
-                       policy=GenerationPolicy(websearch_flow="v6"))
+                       library=try_load_library(), wait=True)
     assert svc.get(run_id).status == "succeeded"
     rows = _raw_rows(svc, run_id)
     assert len(rows) == 2 and all(r["ok"] for r in rows)
@@ -654,9 +645,6 @@ def test_zero_output_movie_synthesizes_empty_directory_entries(websearch_setup):
         # 双发审计键与 v5 正常条目一致：合成条目不带（未检索过）
         assert "ai_queries" not in entry and "search_error" not in entry
         assert "second_hop" not in entry
-        # v6 run：条目带 null/空 的 v6 专属键（形状与正常条目一致）
-        assert entry["keyword_source"] is None
-        assert entry["keywords"] == [] and entry["elapsed_ms"] is None
 
     # 报告：真值非空目录下该片 P=None / R=0.0（不虚高）
     report = json.loads((_run_dir(svc, run_id) / "report.json")
@@ -677,7 +665,7 @@ def test_zero_output_movie_synthesizes_empty_directory_entries(websearch_setup):
 
 
 def test_zero_output_v5_run_has_no_flow_keys(websearch_setup):
-    """v5 run 的合成零产出条目不带 v6 专属键——漏斗按 keyword_source 键
+    """v5 run 的合成零产出条目不带流程专属键——漏斗按 tool_rounds 键
     判口径，不得被合成条目误开（旧流程行为不变）。"""
     from tagplatform.services.generation.base import GenerationPolicy
 
@@ -697,8 +685,8 @@ def test_zero_output_v5_run_has_no_flow_keys(websearch_setup):
 
 def test_zero_output_v7_run_synthesizes_v7_keys(websearch_setup):
     """v7 run 的合成零产出条目带 v7 专属键（tool_rounds 空、
-    tool_round_count 0、elapsed_ms None）且不带 v6 的 keyword_source/
-    keywords——漏斗按 tool_rounds 键判口径能开。"""
+    tool_round_count 0、elapsed_ms None）且不带关键字来源键——漏斗按
+    tool_rounds 键判口径能开。"""
     from tagplatform.services.generation.base import GenerationPolicy
 
     svc, _ = websearch_setup(producer=_EarlyReturnProducer())
@@ -1058,22 +1046,19 @@ def test_history_empty_when_root_missing(tmp_path):
 
 
 def test_policy_search_provider_flows_to_meta(websearch_setup):
-    """policy.search_provider 覆盖进 meta 与报告 calibre（bocha → baidu）。
-    显式 v6：本用例锚定 keyword_source 口径（v7 默认不带该键）。"""
+    """policy.search_provider 覆盖进 meta 与报告 calibre（bocha → baidu）。"""
     from tagplatform.services.generation.base import GenerationPolicy
 
     svc, _ = websearch_setup()
     run_id = svc.start("websearch", {"mode": "all"},
                        library=try_load_library(),
                        wait=True, policy=GenerationPolicy(
-                           search_provider="baidu", websearch_flow="v6"))
+                           search_provider="baidu"))
     meta = _read_meta(svc, run_id)
     assert meta["policy"]["search_provider"] == "baidu"
     report = json.loads((_run_dir(svc, run_id) / "report.json")
                        .read_text(encoding="utf-8"))
     assert report["calibre"]["search_provider"] == "baidu"
-    assert report["calibre"]["flow"] == "v6"
-    assert report["calibre"]["keyword_source"] == "custom"
 
 
 def test_policy_search_providers_flows_to_meta_and_calibre(websearch_setup):
@@ -1097,8 +1082,7 @@ def test_policy_search_providers_flows_to_meta_and_calibre(websearch_setup):
 
 
 def test_v5_flow_run_meta_prompt_without_keyword_source(websearch_setup):
-    """旧流程（v5）起跑：meta["prompt"] 记 websearch-v5 / flow=v5（F3），
-    且不带 keyword_source 键——关键字来源是 v6 专属口径（F4）。"""
+    """旧流程（v5）起跑：meta["prompt"] 记 websearch-v5 / flow=v5（F3）。"""
     from tagplatform.services.generation.base import GenerationPolicy
 
     svc, _ = websearch_setup()
@@ -1109,13 +1093,11 @@ def test_v5_flow_run_meta_prompt_without_keyword_source(websearch_setup):
     meta = _read_meta(svc, run_id)
     assert meta["prompt"]["version"] == "websearch-v5"
     assert meta["prompt"]["flow"] == "v5"
-    assert "keyword_source" not in meta["prompt"]
 
 
 def test_run_completes_v7_flow_meta_prompt(websearch_setup):
-    """v7 缺省起跑：meta["prompt"] 记 websearch-v7 / flow=v7，不带
-    keyword_source 键（检索词由模型自主决定）；报告 calibre 流程行同
-    口径。"""
+    """v7 缺省起跑：meta["prompt"] 记 websearch-v7 / flow=v7（检索词由模型
+    自主决定）；报告 calibre 流程行同口径。"""
     svc, fake = websearch_setup()
     run_id = svc.start("websearch", {"mode": "all"},
                        library=try_load_library(), wait=True)
@@ -1125,7 +1107,7 @@ def test_run_completes_v7_flow_meta_prompt(websearch_setup):
     report = json.loads((_run_dir(svc, run_id) / "report.json")
                         .read_text(encoding="utf-8"))
     assert report["calibre"]["flow"] == "v7"
-    assert report["calibre"]["keyword_source"] is None
+    assert "keyword_source" not in report["calibre"]
     md = (_run_dir(svc, run_id) / "report.md").read_text(encoding="utf-8")
     assert "function calling 智能体" in md
 
