@@ -348,9 +348,9 @@ const REPORT: WebSearchEvalReport = {
 }
 
 /** 固定调用报告夹具（同 schema v3，固定调用口径）：漏斗 None、顶层被过滤
- * 空（漏斗是多轮调用口径）；目录条目没有 keyword_source/keywords/
- * elapsed_ms（固定调用不落关键字与单目录耗时审计键——耗时列显示空、被过滤
- * 分组不出现），保留 queries/ai_queries/second_hop。 */
+ * 空（漏斗是多轮调用口径）；目录条目没有 elapsed_ms（固定调用不落单目录
+ * 耗时审计键——耗时列显示空、被过滤分组不出现），保留
+ * queries/ai_queries/second_hop。 */
 const REPORT_FIXED: WebSearchEvalReport = {
   ...REPORT,
   funnel: null,
