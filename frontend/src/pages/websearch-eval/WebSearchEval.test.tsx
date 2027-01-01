@@ -5,19 +5,20 @@
 // - 总体列表九列顺序（开始时间/结束时间/数据集/状态/完成数量/精确率/召回率/
 //   F1/操作）；运行中的行指标取实时报告（report 端点运行中回落 live.json——
 //   取不到显示空「暂无」）；
-// - 起跑表单：流程两项（v7 智能体（默认）/ loop 流程）映射为
-//   policy.websearch_flow（不带关键字来源键——v7 检索词由模型自主决定），
-//   search_providers 多选携带（首项落 search_provider 兼容旧口径）；
+// - 起跑表单：策略两项（多轮调用（默认）/ 固定调用）原样映射
+//   policy.websearch_strategy；工具控件随策略切换（多轮=复选四项、
+//   固定=单选三项无豆瓣），policy.search_tools 恒为数组；切策略重算工具
+//   取值（固定只留第一个可用工具，没有回博查）；
 //   library_xlsx_path 必填留空被拦、dataset_root 取根输入预填值（根切换后
 //   载荷跟新）、422 输入校验明细在表单区 Alert 透出、409 全形态合计 cap 经
 //   既有 toast 透出；
-// - 总体详情（展开行）：顶部信息（运行 ID/流程/搜索引擎/标签库/模型/影片集）、
-//   真值不一致名称提示、目录指标表、漏斗（v6/v7——三段计数可按目录筛选，
-//   点击「被过滤」列出被过滤标签名与原因；v5 不渲染）、单片列表（目录 Tabs
-//   默认第一个，切换目录数值随之变化；失败片状态「失败」；v5 无单目录耗时
-//   → 空）、下载 report.md / metrics.csv 入口；
-// - 单片抽屉：按目录分组显示命中（名称/理由/证据链接）、漏检、多检（带理由）、
-//   被过滤（v6）；
+// - 总体详情（展开行）：顶部信息（运行 ID/策略/工具/标签库/模型/影片集）、
+//   真值不一致名称提示、目录指标表、漏斗（多轮调用——三段计数可按目录筛选，
+//   点击「被过滤」列出被过滤标签名与原因；固定调用不渲染）、单片列表（目录
+//   Tabs 默认第一个，切换目录数值随之变化；失败片状态「失败」；固定调用无
+//   单目录耗时 → 空）、下载 report.md / metrics.csv 入口；报告缺策略/工具
+//   键 → 「暂无」不崩页；
+// - 单片抽屉：按目录分组显示命中（名称/理由/证据链接）、漏检、多检（带理由）；
 // - 保留既有意图的用例：并发计数（busyHint 全形态合计）、多进行中卡与单定时
 //   器多 run 轮询、每卡独立取消、D7=A 共享报告面板（非视图 run 终态不动面板）、
 //   删除（Popconfirm）、失败用例重试（显隐/点击/被拒）。
@@ -122,11 +123,12 @@ const RUNS_HISTORY: WebSearchRunSummary[] = [
   },
 ]
 
-/** 报告夹具（schema v3：按目录指标 + 过滤漏斗）。两个目录齐全的 v6 运行：
- * 目录指标三行、漏斗三段（raw 8 = kept 6 + 被过滤 2；tag_valid 7 = kept +
- * 非引用过滤 1）、顶层被过滤两行（引用过滤/格式错误各一）、真值不一致一条；
- * 单片行目录条目带 v6 审计键（keyword_source/keywords/elapsed_ms）与比对
- * 八键。status=succeeded 避免 live 报告轮询。 */
+/** 报告基础夹具（schema v3：按目录指标 + 过滤漏斗；多轮调用 calibre——
+ * 多轮夹具直用，固定夹具改造）。两个目录齐全的运行：目录指标三行、漏斗
+ * 三段（raw 8 = kept 6 + 被过滤 2；tag_valid 7 = kept + 非引用过滤 1）、
+ * 顶层被过滤两行（引用过滤/格式错误各一）、真值不一致一条；单片行目录条
+ * 目带双发审计键（queries/ai_queries/second_hop/search_error/elapsed_ms）
+ * 与比对八键。status=succeeded 避免 live 报告轮询。 */
 const REPORT: WebSearchEvalReport = {
   schema_version: 3,
   status: 'succeeded',
@@ -161,12 +163,11 @@ const REPORT: WebSearchEvalReport = {
   calibre: {
     llm_model: 'deepseek-chat',
     embedding_model: 'text-embedding',
-    prompt_version: 'websearch-v6-20261217',
+    prompt_version: 'websearch-multi-turn',
+    strategy: 'multi_turn',
+    tools: 'bocha、baidu',
     library_version: 'v1',
     dataset_id: 'websearch',
-    search_provider: 'bocha',
-    flow: 'v6',
-    keyword_source: 'custom',
   },
   movies: [
     {
@@ -179,8 +180,6 @@ const REPORT: WebSearchEvalReport = {
         {
           dir_id: 'dir-award',
           dir_name: '获奖情况',
-          keyword_source: 'custom',
-          keywords: ['教父 获奖'],
           queries: ['教父 奥斯卡'],
           ai_queries: ['《教父》获奖情况 该片获得的奖项与荣誉'],
           search_error: null,
@@ -235,8 +234,6 @@ const REPORT: WebSearchEvalReport = {
         {
           dir_id: 'dir-source',
           dir_name: '素材来源',
-          keyword_source: 'custom',
-          keywords: ['教父 改编'],
           queries: ['教父 小说'],
           ai_queries: ['《教父》素材来源 该片的原始素材与改编来源'],
           search_error: 'AI Search 失败: 额度不足',
@@ -277,8 +274,6 @@ const REPORT: WebSearchEvalReport = {
         {
           dir_id: 'dir-award',
           dir_name: '获奖情况',
-          keyword_source: 'custom',
-          keywords: ['肖申克 获奖'],
           queries: ['肖申克 提名'],
           hit_count: 4,
           elapsed_ms: 15000,
@@ -306,8 +301,6 @@ const REPORT: WebSearchEvalReport = {
         {
           dir_id: 'dir-genre',
           dir_name: '题材类型',
-          keyword_source: 'custom',
-          keywords: ['肖申克 题材'],
           queries: ['肖申克 题材'],
           hit_count: 2,
           elapsed_ms: 9000,
@@ -354,83 +347,36 @@ const REPORT: WebSearchEvalReport = {
   warnings: [],
 }
 
-/** v5 报告夹具（同 schema v3，但漏斗 None、目录条目没有 v6 审计键
- * keyword_source/keywords/elapsed_ms——耗时列显示空、被过滤分组不出现）。 */
-const REPORT_V5: WebSearchEvalReport = {
+/** 固定调用报告夹具（同 schema v3，固定调用口径）：漏斗 None、顶层被过滤
+ * 空（漏斗是多轮调用口径）；目录条目没有 keyword_source/keywords/
+ * elapsed_ms（固定调用不落关键字与单目录耗时审计键——耗时列显示空、被过滤
+ * 分组不出现），保留 queries/ai_queries/second_hop。 */
+const REPORT_FIXED: WebSearchEvalReport = {
   ...REPORT,
   funnel: null,
   dropped: [],
-  mismatched_gt_tags: [],
-  sample_accounting: { total: 1, ok: 1, failed: 0 },
-  summary: { precision: 0.5, recall: 0.5, f1: 0.5 },
-  directories: [{ dir_name: '获奖情况', n_movies: 1, precision: 0.5, recall: 0.5, f1: 0.5 }],
   calibre: {
     ...REPORT.calibre,
-    flow: 'v5',
-    keyword_source: null,
-    prompt_version: 'websearch-v5',
+    strategy: 'fixed',
+    tools: 'bocha',
+    prompt_version: 'websearch-fixed',
   },
-  movies: [
-    {
-      tt: 'tt0068646',
-      title: '教父',
-      ok: true,
-      error: null,
-      elapsed_ms: 20000,
-      directories: [
-        {
-          dir_id: 'dir-award',
-          dir_name: '获奖情况',
-          queries: ['教父 奥斯卡'],
-          hit_count: 5,
-          note: '',
-          tags: REPORT.movies[0]!.directories[0]!.tags,
-          dropped: [],
-          n_gt: 2,
-          n_produced: 2,
-          hits: ['第45届奥斯卡金像奖最佳影片'],
-          missed: ['第45届奥斯卡金像奖最佳导演'],
-          false_positives: ['第30届金球奖剧情类最佳影片'],
-          precision: 0.5,
-          recall: 0.5,
-          f1: 0.5,
-        },
-      ],
-    },
-  ],
-}
-
-/** 另一个 v6 运行的报告夹具（目录集与 REPORT 不同——无「题材类型」，被过滤
- * 仅引用过滤一条）：run 间切换重置详情本地状态用例用。 */
-const REPORT_B: WebSearchEvalReport = {
-  ...REPORT,
-  directories: REPORT.directories.filter((d) => d.dir_name !== '题材类型'),
-  funnel: { raw: 6, tag_valid: 6, kept: 4 },
-  dropped: [REPORT.dropped[0]!],
   movies: REPORT.movies.map((m) => ({
     ...m,
-    directories: m.directories.filter((d) => d.dir_name !== '题材类型'),
+    directories: m.directories.map(({ elapsed_ms: _elapsed_ms, ...rest }) => rest),
   })),
 }
 
-/** v7 报告夹具（同 schema v3，function calling 智能体口径）：目录条目带
+/** 多轮调用报告夹具（同 schema v3，多轮调用口径）：目录条目带
  * tool_rounds/tool_round_count（检索轮次审计，query 由模型自主决定）而不带
- * keyword_source/keywords；漏斗照常三段（v7 行带 tool_rounds 键 → 有口径）；
- * 顶部流程文案显示 v7 智能体。 */
-const REPORT_V7: WebSearchEvalReport = {
+ * ai_queries/second_hop（多轮行不带双发留痕）；漏斗照常三段（多轮行带
+ * tool_rounds 键 → 有口径）；顶部策略文案显示多轮调用。 */
+const REPORT_MULTI_TURN: WebSearchEvalReport = {
   ...REPORT,
-  calibre: {
-    ...REPORT.calibre,
-    flow: 'v7',
-    keyword_source: null,
-    prompt_version: 'websearch-v7-20261219',
-  },
   movies: REPORT.movies.map((m, mIdx) => ({
     ...m,
     directories: m.directories.map((d) => {
       const {
-        keyword_source: _ks,
-        keywords: _kw,
         ai_queries: _aq,
         search_error: _se,
         second_hop: _sh,
@@ -448,6 +394,19 @@ const REPORT_V7: WebSearchEvalReport = {
         tool_round_count: mIdx === 0 && d.dir_name === '获奖情况' ? 3 : 1,
       }
     }),
+  })),
+}
+
+/** 另一个多轮调用运行的报告夹具（目录集与 REPORT_MULTI_TURN 不同——无
+ * 「题材类型」，被过滤仅引用过滤一条）：run 间切换重置详情本地状态用例用。 */
+const REPORT_B: WebSearchEvalReport = {
+  ...REPORT_MULTI_TURN,
+  directories: REPORT_MULTI_TURN.directories.filter((d) => d.dir_name !== '题材类型'),
+  funnel: { raw: 6, tag_valid: 6, kept: 4 },
+  dropped: [REPORT_MULTI_TURN.dropped[0]!],
+  movies: REPORT_MULTI_TURN.movies.map((m) => ({
+    ...m,
+    directories: m.directories.filter((d) => d.dir_name !== '题材类型'),
   })),
 }
 
@@ -685,7 +644,7 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
       expect(rowCells(row).slice(5, 8)).toEqual(['暂无', '暂无', '暂无'])
 
       // live 报告就绪（运行中回落 live.json）→ 行内指标取实时报告
-      mockedGetWebSearchReport.mockResolvedValue({ ...REPORT, status: 'running' })
+      mockedGetWebSearchReport.mockResolvedValue({ ...REPORT_MULTI_TURN, status: 'running' })
       await act(async () => {
         await vi.advanceTimersByTimeAsync(2000)
       })
@@ -699,7 +658,7 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
 
   // ---------- 起跑表单 ----------
 
-  it('流程默认选中「v7 智能体」，依次选择两项起跑，载荷带策略字段与 search_providers', async () => {
+  it('策略默认选中「多轮调用」，工具为复选框组', async () => {
     mockIdleApis()
     mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
     // 本用例只断言载荷：受理后的立即首拉给终态，轮询即止（不留活定时器跨卸载）
@@ -707,99 +666,129 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     render(<WebSearchEval />)
     await screen.findByText('2026-11-20 10:00:00')
 
-    // 默认选中第一项：v7 智能体（function calling）
     fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
-    await selectDataset('websearch')
-    await fillStartPaths()
-    expect(screen.getByRole('radio', { name: 'v7 智能体（function calling）' })).toBeChecked()
-    expect(screen.getByRole('radio', { name: 'loop 流程' })).not.toBeChecked()
-
-    // 两项依次起跑（受理后 Modal 关闭，重开再选下一项）；先默认项（v7
-    // 智能体），再 loop 流程
-    const startAndReopen = async (expectedCalls: number) => {
-      fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
-      await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(expectedCalls))
-      // 受理 toast（Modal 关闭动画期间标题仍挂在 DOM，以受理提示为准；
-      // 多轮起跑后 antd message 栈会累积多条同文案 → 用 findAllByText）
-      await screen.findAllByText(/已受理联网搜索评测 run/)
-      fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
-      await selectDataset('websearch')
-      await fillStartPaths()
-    }
-    await startAndReopen(1)
-    fireEvent.click(screen.getByRole('radio', { name: 'loop 流程' }))
-    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
-    await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(2))
-
-    // v7 智能体（默认）：flow v7 且不带关键字来源键（严格深比较——宁缺勿假，
-    // 检索词由模型自主决定）；search_providers 默认勾选 bocha（首项同时落
-    // search_provider 兼容旧口径）
-    expect(mockedStartWebSearchRun).toHaveBeenNthCalledWith(1, {
-      dataset: 'websearch',
-      movies: { mode: 'all' },
-      policy: { search_providers: ['bocha'], search_provider: 'bocha', websearch_flow: 'v7' },
-      library_xlsx_path: '/cache/library.xlsx',
-      dataset_root: '/cache/MovieTags',
-    })
-    // loop 流程：v5 且不带关键字来源键（严格深比较——宁缺勿假）
-    expect(mockedStartWebSearchRun).toHaveBeenNthCalledWith(2, {
-      dataset: 'websearch',
-      movies: { mode: 'all' },
-      policy: { search_providers: ['bocha'], search_provider: 'bocha', websearch_flow: 'v5' },
-      library_xlsx_path: '/cache/library.xlsx',
-      dataset_root: '/cache/MovieTags',
-    })
-  }, 15000)
-
-  it('搜索服务商多选：默认仅勾博查，追加勾选百度/维基百科/豆瓣后载荷带多选列表', async () => {
-    mockIdleApis()
-    mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261120-130000-ms1' })
-    mockedGetWebSearchRun.mockResolvedValue(STARTED_SUCCEEDED_STATUS)
-    render(<WebSearchEval />)
-    await screen.findByText('2026-11-20 10:00:00')
-
-    fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
+    const dialog = await screen.findByRole('dialog')
     await selectDataset('websearch')
     await fillStartPaths()
 
-    // 默认仅勾选博查（豆瓣按需勾选，不默认带）
+    // 默认选中「多轮调用」；四个工具都是复选框，默认只勾博查（豆瓣按需勾选）
+    expect(screen.getByRole('radio', { name: '多轮调用' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: '固定调用' })).not.toBeChecked()
+    expect(within(dialog).getAllByRole('checkbox')).toHaveLength(4)
     expect(screen.getByRole('checkbox', { name: '博查' })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: '百度' })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: '维基百科' })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: '豆瓣' })).not.toBeChecked()
 
-    // 追加勾选：百度 + 维基百科 + 豆瓣（四家全选）
+    // 勾百度、豆瓣后起跑：policy 只带策略与工具两键（search_tools 恒为数组）
     fireEvent.click(screen.getByRole('checkbox', { name: '百度' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: '维基百科' }))
     fireEvent.click(screen.getByRole('checkbox', { name: '豆瓣' }))
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
     await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(1))
     expect(mockedStartWebSearchRun).toHaveBeenCalledWith({
       dataset: 'websearch',
       movies: { mode: 'all' },
-      policy: {
-        search_providers: ['bocha', 'baidu', 'wikipedia', 'douban'],
-        search_provider: 'bocha',
-        websearch_flow: 'v7',
-      },
+      policy: { websearch_strategy: 'multi_turn', search_tools: ['bocha', 'baidu', 'douban'] },
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })
   }, 15000)
 
-  it('搜索服务商多选：全部取消勾选被必选校验拦下（不发请求）', async () => {
+  it('固定调用下工具为单选按钮组，只能选一个', async () => {
+    mockIdleApis()
+    mockedStartWebSearchRun.mockResolvedValue({ run_id: 'run-20261120-120000-xy90' })
+    mockedGetWebSearchRun.mockResolvedValue(STARTED_SUCCEEDED_STATUS)
+    render(<WebSearchEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+
+    fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
+    const dialog = await screen.findByRole('dialog')
+    await selectDataset('websearch')
+    await fillStartPaths()
+
+    // 选「固定调用」→ 工具换单选按钮组：只有三个固定可用工具（豆瓣不开放），
+    // 没有复选框
+    fireEvent.click(screen.getByRole('radio', { name: '固定调用' }))
+    await waitFor(() => {
+      expect(within(dialog).queryAllByRole('checkbox')).toHaveLength(0)
+    })
+    expect(within(dialog).getByRole('radio', { name: '博查' })).toBeChecked()
+    expect(within(dialog).getByRole('radio', { name: '百度' })).not.toBeChecked()
+    expect(within(dialog).getByRole('radio', { name: '维基百科' })).not.toBeChecked()
+    expect(within(dialog).queryByRole('radio', { name: '豆瓣' })).not.toBeInTheDocument()
+
+    // 再选「百度」后起跑：search_tools 单选归一成数组只有一个
+    fireEvent.click(within(dialog).getByRole('radio', { name: '百度' }))
+    fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
+    await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(1))
+    expect(mockedStartWebSearchRun).toHaveBeenCalledWith({
+      dataset: 'websearch',
+      movies: { mode: 'all' },
+      policy: { websearch_strategy: 'fixed', search_tools: ['baidu'] },
+      library_xlsx_path: '/cache/library.xlsx',
+      dataset_root: '/cache/MovieTags',
+    })
+  }, 15000)
+
+  it('多轮调用切到固定调用：保留第一个可用工具', async () => {
     mockIdleApis()
     render(<WebSearchEval />)
     await screen.findByText('2026-11-20 10:00:00')
 
     fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
+    const dialog = await screen.findByRole('dialog')
+    await selectDataset('websearch')
+    await fillStartPaths()
+
+    // 多轮下勾豆瓣、百度并取消博查 → 工具为 [豆瓣, 百度]
+    fireEvent.click(screen.getByRole('checkbox', { name: '博查' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '豆瓣' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '百度' }))
+    // 切到固定调用：豆瓣不参与固定调用 → 只保留第一个可用工具（百度）
+    fireEvent.click(screen.getByRole('radio', { name: '固定调用' }))
+    await waitFor(() => {
+      expect(within(dialog).queryAllByRole('checkbox')).toHaveLength(0)
+    })
+    expect(within(dialog).getByRole('radio', { name: '百度' })).toBeChecked()
+    expect(within(dialog).getByRole('radio', { name: '博查' })).not.toBeChecked()
+  }, 15000)
+
+  it('多轮调用只勾豆瓣时切到固定调用：工具回到博查', async () => {
+    mockIdleApis()
+    render(<WebSearchEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+
+    fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
+    const dialog = await screen.findByRole('dialog')
+    await selectDataset('websearch')
+    await fillStartPaths()
+
+    // 取消博查、只勾豆瓣 → 工具为 [豆瓣]（固定调用没有可用工具）
+    fireEvent.click(screen.getByRole('checkbox', { name: '博查' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '豆瓣' }))
+    // 切到固定调用：没有可用工具 → 回到缺省博查
+    fireEvent.click(screen.getByRole('radio', { name: '固定调用' }))
+    await waitFor(() => {
+      expect(within(dialog).queryAllByRole('checkbox')).toHaveLength(0)
+    })
+    expect(within(dialog).getByRole('radio', { name: '博查' })).toBeChecked()
+    expect(within(dialog).queryByRole('radio', { name: '豆瓣' })).not.toBeInTheDocument()
+  }, 15000)
+
+  it('多轮调用工具全部取消勾选被必选校验拦下（不发请求）', async () => {
+    mockIdleApis()
+    render(<WebSearchEval />)
+    await screen.findByText('2026-11-20 10:00:00')
+
+    fireEvent.click(screen.getByRole('button', { name: '新建评测' }))
+    await screen.findByRole('dialog')
     await selectDataset('websearch')
     await fillStartPaths()
 
     // 取消默认勾选的博查 → 全空，起跑被表单必选校验拦下
     fireEvent.click(screen.getByRole('checkbox', { name: '博查' }))
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
-    await screen.findByText('请至少选择一家搜索服务商')
+    await screen.findByText('请至少选择一个工具')
     expect(mockedStartWebSearchRun).not.toHaveBeenCalled()
   }, 15000)
 
@@ -883,17 +872,17 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
 
   it('展开运行后显示目录指标表与单片列表，切换目录数值随之变化', async () => {
     mockIdleApis()
-    mockedGetWebSearchReport.mockResolvedValue(REPORT)
+    mockedGetWebSearchReport.mockResolvedValue(REPORT_MULTI_TURN)
     render(<WebSearchEval />)
     fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
 
     expect(await screen.findByText(/评测报告：run-20261120-100000-ab12/)).toBeInTheDocument()
 
-    // 顶部信息（运行 ID 来自行；流程/搜索引擎/标签库/模型来自 calibre；
-    // 影片集来自 sample_accounting——不编造报告没有的值）
+    // 顶部信息（运行 ID 来自行；策略/工具/标签库/模型来自 calibre，工具
+    // 标识按词表换中文名；影片集来自 sample_accounting——不编造报告没有的值）
     expect(screen.getByText(/运行 ID run-20261120-100000-ab12/)).toBeInTheDocument()
-    expect(screen.getByText(/流程 新流程·定制关键字/)).toBeInTheDocument()
-    expect(screen.getByText(/搜索引擎 bocha/)).toBeInTheDocument()
+    expect(screen.getByText(/策略 多轮调用/)).toBeInTheDocument()
+    expect(screen.getByText(/工具 博查、百度/)).toBeInTheDocument()
     expect(screen.getByText(/标签库 v1/)).toBeInTheDocument()
     expect(screen.getByText(/模型 deepseek-chat/)).toBeInTheDocument()
     expect(screen.getByText(/影片集 共 2 部（成功 2 · 失败 0）/)).toBeInTheDocument()
@@ -949,9 +938,26 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     ])
   })
 
-  it('v6 运行的漏斗可展开被过滤标签：三段计数、目录筛选与被过滤明细', async () => {
+  it('报告缺少策略与工具字段时显示暂无', async () => {
     mockIdleApis()
-    mockedGetWebSearchReport.mockResolvedValue(REPORT)
+    // 旧报告缺 calibre.strategy/tools 键（类型断言绕过）→ 顶部按「暂无」
+    // 呈现，不崩页面（None≠0/宁缺勿假口径）
+    const { strategy: _strategy, tools: _tools, ...calibre } = REPORT_MULTI_TURN.calibre
+    mockedGetWebSearchReport.mockResolvedValue({
+      ...REPORT_MULTI_TURN,
+      calibre,
+    } as WebSearchEvalReport)
+    render(<WebSearchEval />)
+    fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
+    await screen.findByText(/评测报告：run-20261120-100000-ab12/)
+
+    expect(screen.getByText(/策略 暂无/)).toBeInTheDocument()
+    expect(screen.getByText(/工具 暂无/)).toBeInTheDocument()
+  })
+
+  it('多轮调用运行的漏斗可展开被过滤标签：三段计数、目录筛选与被过滤明细', async () => {
+    mockIdleApis()
+    mockedGetWebSearchReport.mockResolvedValue(REPORT_MULTI_TURN)
     render(<WebSearchEval />)
     fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
     await screen.findByText(/评测报告：run-20261120-100000-ab12/)
@@ -983,23 +989,26 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     expect(screen.getByText('越狱片')).toBeInTheDocument()
   })
 
-  it('v5 运行不显示漏斗，单片列表耗时为空', async () => {
+  it('固定调用运行不显示漏斗，单片列表耗时为空', async () => {
     mockIdleApis()
-    mockedGetWebSearchReport.mockResolvedValue(REPORT_V5)
+    mockedGetWebSearchReport.mockResolvedValue(REPORT_FIXED)
     render(<WebSearchEval />)
     fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
     await screen.findByText(/评测报告：run-20261120-100000-ab12/)
 
-    // 漏斗与被过滤段不渲染（v5 无 keyword_source 口径）
+    // 顶部策略文案（固定调用）；漏斗与被过滤段不渲染（漏斗是多轮调用口径）
+    expect(screen.getByText(/策略 固定调用/)).toBeInTheDocument()
+    expect(screen.getByText(/工具 博查/)).toBeInTheDocument()
     expect(screen.queryByText('模型产出')).not.toBeInTheDocument()
     expect(screen.queryByText(/被过滤标签/)).not.toBeInTheDocument()
     // 目录指标表照常显示
     const dirRows = screen
       .getAllByRole('row')
       .map((r) => Array.from(r.querySelectorAll('td')).map((td) => td.textContent))
-    expect(dirRows).toContainEqual(['获奖情况', '1', '0.5', '0.5', '0.5'])
+    expect(dirRows).toContainEqual(['获奖情况', '2', '0.75', '0.75', '0.75'])
 
-    // 单片列表：v5 无单目录耗时 → 空（耗时(秒) 列与闭环单片明细表同款）
+    // 单片列表：固定调用条目没有单目录耗时审计键 → 空（耗时(秒) 列与闭环
+    // 单片明细表同款）
     const tabpanel = screen.getByRole('tabpanel')
     const headers = within(tabpanel)
       .getAllByRole('columnheader')
@@ -1011,20 +1020,20 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     expect(rowCells(row)[elapsedIdx]).toBe('')
   })
 
-  it('v7 运行照常显示漏斗与流程文案，抽屉展示检索轮次（含失败轮）', async () => {
+  it('多轮调用运行显示漏斗与策略文案，抽屉展示检索轮次', async () => {
     mockIdleApis()
-    mockedGetWebSearchReport.mockResolvedValue(REPORT_V7)
+    mockedGetWebSearchReport.mockResolvedValue(REPORT_MULTI_TURN)
     render(<WebSearchEval />)
     fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
     await screen.findByText(/评测报告：run-20261120-100000-ab12/)
 
-    // 顶部流程文案：v7 智能体（无 keyword_source，检索词由模型自主决定）
-    expect(screen.getByText(/流程 v7 智能体（function calling）/)).toBeInTheDocument()
-    // v7 行带 tool_rounds 键 → 漏斗口径照常三段
+    // 顶部策略文案：多轮调用（检索轮次由模型自主决定）
+    expect(screen.getByText(/策略 多轮调用/)).toBeInTheDocument()
+    // 多轮行带 tool_rounds 键 → 漏斗口径照常三段
     expect(screen.getByTestId('ws-funnel-raw')).toHaveTextContent('8')
     expect(screen.getByTestId('ws-funnel-kept')).toHaveTextContent('6')
 
-    // 单片抽屉：v7 目录条目渲染检索轮次（工具名 + 检索词 + 净增命中；
+    // 单片抽屉：多轮调用目录条目渲染检索轮次（工具名 + 检索词 + 净增命中；
     // 失败轮红色带 error 文本；不带 ai_queries/second_hop 双发留痕）
     const tabpanel = screen.getByRole('tabpanel')
     const row = within(tabpanel)
@@ -1057,7 +1066,7 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
       },
     ])
     mockedGetWebSearchReport.mockImplementation((runId: string) =>
-      Promise.resolve(runId === 'run-20261120-100000-ab12' ? REPORT : REPORT_B))
+      Promise.resolve(runId === 'run-20261120-100000-ab12' ? REPORT_MULTI_TURN : REPORT_B))
     render(<WebSearchEval />)
 
     // 打开 run A：展开被过滤列表（全部目录口径）→ 再把目录筛选切到「题材类型」
@@ -1096,7 +1105,7 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
 
   it('点击单片打开抽屉：只显示所点目录的命中、漏检、多检（无被过滤、无证据链接）', async () => {
     mockIdleApis()
-    mockedGetWebSearchReport.mockResolvedValue(REPORT)
+    mockedGetWebSearchReport.mockResolvedValue(REPORT_FIXED)
     render(<WebSearchEval />)
     fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
     const tabpanel = await screen.findByRole('tabpanel')
@@ -1144,7 +1153,7 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
 
   it('素材来源 Tab 打开的详情抽屉只显示素材来源的命中漏检多检', async () => {
     mockIdleApis()
-    mockedGetWebSearchReport.mockResolvedValue(REPORT)
+    mockedGetWebSearchReport.mockResolvedValue(REPORT_FIXED)
     render(<WebSearchEval />)
     fireEvent.click(await screen.findByText('2026-11-20 10:00:00'))
     // 切到素材来源 Tab
@@ -1232,7 +1241,9 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
       let runATerminal = false
       mockedGetWebSearchReport.mockImplementation((runId: string) =>
         Promise.resolve(
-          runId === 'run-a' && runATerminal ? REPORT : { ...REPORT, status: 'running' },
+          runId === 'run-a' && runATerminal
+            ? REPORT_MULTI_TURN
+            : { ...REPORT_MULTI_TURN, status: 'running' },
         ))
       render(<WebSearchEval />)
       expect(await screen.findByText('进行中：run-a')).toBeInTheDocument()
@@ -1298,13 +1309,13 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
     fireEvent.click(screen.getByRole('button', { name: /起\s*跑/ }))
 
     // 本地 busy 静默守卫已退役（spec D1=B 同形态并行可达——closed/open 页
-    // 同款）：busy 状态下请求照发，达上限由后端 409 把关；流程缺省
-    // 「v7 智能体」随 policy 携带（不带关键字来源键）
+    // 同款）：busy 状态下请求照发，达上限由后端 409 把关；策略缺省
+    // 「多轮调用」随 policy 携带（工具缺省只有博查）
     await waitFor(() => expect(mockedStartWebSearchRun).toHaveBeenCalledTimes(1))
     expect(mockedStartWebSearchRun).toHaveBeenCalledWith({
       dataset: 'websearch',
       movies: { mode: 'all' },
-      policy: { search_providers: ['bocha'], search_provider: 'bocha', websearch_flow: 'v7' },
+      policy: { websearch_strategy: 'multi_turn', search_tools: ['bocha'] },
       library_xlsx_path: '/cache/library.xlsx',
       dataset_root: '/cache/MovieTags',
     })
@@ -1317,7 +1328,7 @@ describe('WebSearchEval 联网搜索评测页（四级）', () => {
 
   it('删除终态 run：Popconfirm 确认 → deleteWebSearchRun + 刷新历史 + 已展开详情收起', async () => {
     mockIdleApis()
-    mockedGetWebSearchReport.mockResolvedValue(REPORT)
+    mockedGetWebSearchReport.mockResolvedValue(REPORT_MULTI_TURN)
     mockedDeleteWebSearchRun.mockResolvedValue({ ok: true })
     render(<WebSearchEval />)
     const rowText = await screen.findByText('2026-11-20 10:00:00')

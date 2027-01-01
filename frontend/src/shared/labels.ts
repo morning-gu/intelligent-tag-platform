@@ -101,6 +101,23 @@ export const SEARCH_PROVIDER_LABELS: Record<string, string> = {
 /** 联网搜索供应商下拉兜底（后端策略字段默认 bocha）。 */
 export const SEARCH_PROVIDER_FALLBACK = ['baidu', 'bocha', 'wikipedia']
 
+/** 联网搜索评测工具标识中文展示（评测页起跑表单「工具」与报告头共用；
+ * 键集与 api/evalWebsearch 的 WebSearchToolId 词表一致——douban 豆瓣获奖
+ * 页直查增益腿仅多轮调用可勾）。 */
+export const WEBSEARCH_TOOL_LABELS: Record<string, string> = {
+  bocha: '博查',
+  baidu: '百度',
+  wikipedia: '维基百科',
+  douban: '豆瓣',
+}
+
+/** 联网搜索评测策略中文展示（评测页起跑表单「策略」与报告头共用；键集与
+ * api/evalWebsearch 的 WebSearchStrategy 词表一致）。 */
+export const WEBSEARCH_STRATEGY_LABELS: Record<string, string> = {
+  fixed: '固定调用',
+  multi_turn: '多轮调用',
+}
+
 /** 开放模式网络热梗搜索引擎。 */
 export type WebMemesProvider = 'qianfan' | 'bocha'
 

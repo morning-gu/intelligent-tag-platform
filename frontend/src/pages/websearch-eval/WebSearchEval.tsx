@@ -13,13 +13,13 @@
 //   经既有 message.error 透出）；busyHint 改「当前并发 N 个评测 run（全形
 //   态合计）」计数口径（本页进行中 + closed/open 峰值探测各计 1，不再声称
 //   互斥）。
-// - 四级页面（设计 §9）：本文件只留总体列表（九列）与起跑弹窗（流程三选一
-//   映射 policy 两字段）；总体详情（顶部信息/目录指标表/漏斗/单片列表/
-//   下载）在 WebSearchRunDetail，单片抽屉（按目录命中/漏检/多检/被过滤）
-//   在 WebSearchMovieDrawer。运行中的行指标取实时报告（report 端点运行中
-//   回落 live.json）——liveMetrics 随 activeRuns 轮询逐 run 拉取喂行内指标
-//   列；当前报告视图的 run 跳过（面板自刷新已有数据，行内指标直接回落
-//   面板，避免同 run 双通道拉取），取不到（404 未落盘/410 旧 schema）→
+// - 四级页面（设计 §9）：本文件只留总体列表（九列）与起跑弹窗（策略与
+//   工具两个选项映射 policy 两键）；总体详情（顶部信息/目录指标表/漏斗/
+//   单片列表/下载）在 WebSearchRunDetail，单片抽屉（按目录命中/漏检/多检/
+//   被过滤）在 WebSearchMovieDrawer。运行中的行指标取实时报告（report 端点
+//   运行中回落 live.json）——liveMetrics 随 activeRuns 轮询逐 run 拉取喂
+//   行内指标列；当前报告视图的 run 跳过（面板自刷新已有数据，行内指标直接
+//   回落面板，避免同 run 双通道拉取），取不到（404 未落盘/410 旧 schema）→
 //   静默显示空。
 import {
   Alert,
@@ -47,6 +47,7 @@ import type { DatasetInfo, MovieRef, MovieSelection, RunStatus } from '../../api
 import { listOpenRuns } from '../../api/evalOpen'
 import { formatTime } from '../../api/time'
 import { FolderIcon } from '../../components/ui/Icons'
+import { WEBSEARCH_STRATEGY_LABELS, WEBSEARCH_TOOL_LABELS } from '../../shared/labels'
 import {
   cancelWebSearchRun,
   deleteWebSearchRun,
@@ -61,10 +62,9 @@ import {
   startWebSearchRun,
   type StartWebSearchRunRequest,
   type WebSearchEvalReport,
-  type WebSearchFlow,
-  type WebSearchKeywordSource,
-  type WebSearchProviderId,
   type WebSearchRunSummary,
+  type WebSearchStrategy,
+  type WebSearchToolId,
 } from '../../api/evalWebsearch'
 import WebSearchRunDetail from './WebSearchRunDetail'
 
@@ -97,23 +97,47 @@ const STATUS_COLORS: Record<string, string> = {
 }
 
 /** 起跑表单值（与后端 StartWebSearchRunRequest 的映射关系见 handleStart）：
- * flow 为「流程」二选一的表单值——v7 智能体（function calling，默认）/
- * loop loop 流程（原 v5 现有流程），起跑时映射成 policy.websearch_flow。 */
+ * strategy 为「策略」二选一的表单值——multi_turn 多轮调用（function
+ * calling，缺省）/ fixed 固定调用（对照基线），起跑时原样映射成
+ * policy.websearch_strategy；search_tools 随策略换控件（多轮=复选四项、
+ * 固定=单选三项），落值恒为数组。 */
 interface WebSearchEvalFormValues {
   dataset: string
   movieMode: MovieSelection['mode']
   ids?: string[]
-  flow: 'v7' | 'loop'
-  search_providers?: WebSearchProviderId[]
+  strategy: WebSearchStrategy
+  search_tools: WebSearchToolId[]
   library_xlsx_path: string
 }
 
-/** 表单流程值 → policy 字段（v7 检索词由模型自主决定；loop 即原 v5 流程）。 */
-function flowPolicy(
-  flow: WebSearchEvalFormValues['flow'],
-): { websearch_flow: WebSearchFlow; websearch_keyword_source?: WebSearchKeywordSource } {
-  if (flow === 'v7') return { websearch_flow: 'v7' }
-  return { websearch_flow: 'v5' }
+/** 固定调用可用的工具（多轮工具集去掉豆瓣——豆瓣获奖页直查是增益腿，
+ * 仅多轮调用开放）。 */
+const FIXED_TOOL_IDS: WebSearchToolId[] = ['bocha', 'baidu', 'wikipedia']
+
+/** 固定调用的工具单选项（中文名取 WEBSEARCH_TOOL_LABELS 词表）。 */
+const FIXED_TOOL_OPTIONS = FIXED_TOOL_IDS.map((value) => ({
+  value,
+  label: WEBSEARCH_TOOL_LABELS[value],
+}))
+
+/** 多轮调用的工具复选项（博查、百度、维基百科、豆瓣）。 */
+const MULTI_TURN_TOOL_OPTIONS = [
+  'bocha',
+  'baidu',
+  'wikipedia',
+  'douban',
+].map((value) => ({ value, label: WEBSEARCH_TOOL_LABELS[value] }))
+
+/** 策略单选项（固定调用、多轮调用；缺省选中多轮调用）。 */
+const STRATEGY_OPTIONS = [
+  { value: 'fixed', label: WEBSEARCH_STRATEGY_LABELS.fixed },
+  { value: 'multi_turn', label: WEBSEARCH_STRATEGY_LABELS.multi_turn },
+]
+
+/** 切到固定调用时只保留第一个可用于固定调用的工具，没有则回到博查。 */
+function toolsForStrategy(strategy: WebSearchStrategy, tools: WebSearchToolId[] | undefined) {
+  if (strategy !== 'fixed') return tools ?? []
+  return [tools?.find((tool) => FIXED_TOOL_IDS.includes(tool)) ?? 'bocha']
 }
 
 function metricText(v: number | null): string {
@@ -268,6 +292,8 @@ export default function WebSearchEval() {
   const [createForm] = Form.useForm<WebSearchEvalFormValues>()
   const movieMode = Form.useWatch('movieMode', createForm)
   const datasetId = Form.useWatch('dataset', createForm)
+  // 策略 watch：工具控件随策略换形（固定=单选、多轮=复选）
+  const strategy = Form.useWatch('strategy', createForm)
 
   /** 全量停轮询（卸载 / 集合清空）：清表 + 清集合 + 失活在途回调
    * （session bump，旧形态的竞态守卫沿用于多 run——停表后迟到的
@@ -490,17 +516,12 @@ export default function WebSearchEval() {
     }
     const root = rootInput.trim()
     if (root) req.dataset_root = root
-    // 流程二选一 → policy（loop 映射 v5 flow）；search_providers
-    // 多选（v7 并列下发各家工具；首项同时落 search_provider 兼容旧口径
-    // ——v5/v6 取首家单发，旧报告/审计消费面仍吃单值）
-    const policy: NonNullable<StartWebSearchRunRequest['policy']> = flowPolicy(values.flow)
-    if (values.search_providers?.length) {
-      policy.search_providers = values.search_providers
-      policy.search_provider = values.search_providers[0] === 'douban'
-        ? 'bocha'
-        : values.search_providers[0]
+    // 策略与工具两个 policy 键：websearch_strategy 原样映射表单值；
+    // search_tools 恒为数组（多轮多选、固定单选经 normalize 归一）
+    req.policy = {
+      websearch_strategy: values.strategy,
+      search_tools: values.search_tools,
     }
-    req.policy = policy
     setSubmitting(true)
     setStartError(null)
     try {
@@ -871,6 +892,16 @@ export default function WebSearchEval() {
             form={createForm}
             layout="vertical"
             onFinish={(values) => void handleStart(values)}
+            onValuesChange={(changed) => {
+              // 策略变化时重算工具取值：切固定只留第一个可用工具（没有回
+              // 博查），切多轮原样保留
+              if ('strategy' in changed && changed.strategy !== undefined) {
+                createForm.setFieldValue(
+                  'search_tools',
+                  toolsForStrategy(changed.strategy, createForm.getFieldValue('search_tools')),
+                )
+              }
+            }}
           >
             <Form.Item
               name="dataset"
@@ -926,28 +957,23 @@ export default function WebSearchEval() {
                 />
               </Form.Item>
             )}
-            <Form.Item name="flow" label="流程" initialValue="v7">
-              <Radio.Group
-                options={[
-                  { value: 'v7', label: 'v7 智能体（function calling）' },
-                  { value: 'loop', label: 'loop 流程' },
-                ]}
-              />
+            <Form.Item name="strategy" label="策略" initialValue="multi_turn">
+              <Radio.Group options={STRATEGY_OPTIONS} />
             </Form.Item>
             <Form.Item
-              name="search_providers"
-              label="搜索服务商"
+              name="search_tools"
+              label="工具"
               initialValue={['bocha']}
-              rules={[{ required: true, message: '请至少选择一家搜索服务商' }]}
+              rules={[{ required: true, message: '请至少选择一个工具' }]}
+              getValueProps={(value: WebSearchToolId[] | undefined) => ({
+                value: strategy === 'fixed' ? value?.[0] : value,
+              })}
+              normalize={(value: WebSearchToolId | WebSearchToolId[]) =>
+                (Array.isArray(value) ? value : [value])}
             >
-              <Checkbox.Group
-                options={[
-                  { value: 'bocha', label: '博查' },
-                  { value: 'baidu', label: '百度' },
-                  { value: 'wikipedia', label: '维基百科' },
-                  { value: 'douban', label: '豆瓣' },
-                ]}
-              />
+              {strategy === 'fixed'
+                ? <Radio.Group options={FIXED_TOOL_OPTIONS} />
+                : <Checkbox.Group options={MULTI_TURN_TOOL_OPTIONS} />}
             </Form.Item>
             <Space wrap>
               {/* 起跑禁用退役（eval-concurrent-runs 2026-12-14）：并发准入由
