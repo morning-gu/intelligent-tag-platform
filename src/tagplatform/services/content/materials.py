@@ -62,13 +62,16 @@ def _title_summary_lines(content: ContentJSON) -> list[str]:
             f"剧情梗概：{content.content.summary}"]
 
 
-def _header_lines(content: ContentJSON) -> list[str]:
+def _header_lines(content: ContentJSON, *,
+                  limit: int | None = MAX_CAST_LINES) -> list[str]:
     """内容级/场景级公共头：影片标题 + 剧情梗概 +（有具名角色时）人物
     列表 bullets。
 
-    人物列表最多 `MAX_CAST_LINES`（=8）条；角色 description 空省冒号段；
-    无具名角色不输出 `人物列表：` 标题行（§4.3）。角色级材料不走本头
-    （无人物列表，字段矩阵 §4.1），走 `_character_head_lines`。
+    人物列表最多 `limit` 条（缺省 `MAX_CAST_LINES`=8，闭环材料口径）；
+    开放材料传 `limit=None` 取全部具名角色（与开放改造前一致——带图
+    请求的材料文本量偏少时模型容易直接输出空对象）；角色 description
+    空省冒号段；无具名角色不输出 `人物列表：` 标题行（§4.3）。角色级
+    材料不走本头（无人物列表，字段矩阵 §4.1），走 `_character_head_lines`。
     """
     lines = _title_summary_lines(content)
     cast = [ch for ch in content.content.characters if ch.name]
@@ -77,7 +80,7 @@ def _header_lines(content: ContentJSON) -> list[str]:
         lines.extend(
             f"- {ch.name}：{ch.description}" if ch.description
             else f"- {ch.name}"
-            for ch in cast[:MAX_CAST_LINES])
+            for ch in (cast if limit is None else cast[:limit]))
     return lines
 
 
@@ -263,22 +266,23 @@ def scene_block(scene: Scene, modalities: frozenset[str] | None, *,
 
 def stage2_material(content: ContentJSON,
                     modalities: frozenset[str] | None) -> str:
-    """开放 stage2 全片材料（spec §6.5/§12.2）：统一头 + `场景列表：` +
-    全场景块（audio=False——背景音乐/音频事件不进内容级材料）；台词
-    不限量；零场景无节标题（空节不输出标题）。"""
+    """开放 stage2 全片材料（spec §6.5/§12.2）：统一头（人物列表取全部
+    具名角色）+ `场景列表：` + 全场景块（audio=False——背景音乐/音频
+    事件不进内容级材料）；台词不限量；零场景无节标题（空节不输出标题）。"""
     blocks = [_scene_block_lines(scene, modalities, audio=False)
               for scene in content.content.scenes]
-    return _render_material(_header_lines(content), blocks)
+    return _render_material(_header_lines(content, limit=None), blocks)
 
 
 def stage1_chunk_material(content: ContentJSON, scenes: Sequence[Scene],
                           modalities: frozenset[str] | None) -> str:
-    """开放 stage1 chunk 材料（spec §7.5/§12.1 拍板 2）：统一头 +
-    `场景列表：` + chunk 场景块（audio=True——场景级含背景音乐/音频
-    事件）；台词不限量；scenes 为空则无节标题（空节不输出标题）。"""
+    """开放 stage1 chunk 材料（spec §7.5/§12.1 拍板 2）：统一头（人物
+    列表取全部具名角色）+ `场景列表：` + chunk 场景块（audio=True——
+    场景级含背景音乐/音频事件）；台词不限量；scenes 为空则无节标题
+    （空节不输出标题）。"""
     blocks = [_scene_block_lines(scene, modalities, audio=True)
               for scene in scenes]
-    return _render_material(_header_lines(content), blocks)
+    return _render_material(_header_lines(content, limit=None), blocks)
 
 
 def character_material(content: ContentJSON, character: Character,

@@ -235,9 +235,10 @@ def test_render_material_defaults():
 
 
 def _nine_cast_content() -> ContentJSON:
-    """9 角色（林舟 + 配角1-8）+ 单场景 4 条台词：人物列表 cap8（配角8
-    截掉）与台词不限量的矩阵断言依据；台词全由配角说出——`- 林舟：`
-    仅命中人物列表行（台词行为 `  - 配角N：`，不与该计数串扰）。"""
+    """9 角色（林舟 + 配角1-8）+ 单场景 4 条台词：开放材料人物列表取
+    全部具名角色（与改造前一致，不受闭环 cap8 约束）与台词不限量的
+    矩阵断言依据；台词全由配角说出——`- 林舟：` 仅命中人物列表行
+    （台词行为 `  - 配角N：`，不与该计数串扰）。"""
     characters = [Character(character_id="c0", name="林舟",
                             description="列车乘警")]
     characters += [Character(character_id=f"c{i}", name=f"配角{i}",
@@ -259,9 +260,10 @@ def _nine_cast_content() -> ContentJSON:
 
 
 def test_stage2_material_field_matrix():
-    """stage2 字段矩阵（spec §12.2）：9 角色 → 人物列表恰 8 条；4 条台词
-    全部出现（开放台词不限量）；人物情绪/背景音乐/音频事件不进内容级
-    材料（audio=False）；script 档无 `台词：` 节、None 全量有。"""
+    """stage2 字段矩阵（spec §12.2）：9 角色 → 人物列表 9 条全部输出
+    （开放材料不截断，与改造前一致；闭环仍 cap8）；4 条台词全部出现
+    （开放台词不限量）；人物情绪/背景音乐/音频事件不进内容级材料
+    （audio=False）；script 档无 `台词：` 节、None 全量有。"""
     content = _nine_cast_content()
     text = stage2_material(content, None)
     assert text == (
@@ -276,6 +278,7 @@ def test_stage2_material_field_matrix():
         "- 配角5：描述5\n"
         "- 配角6：描述6\n"
         "- 配角7：描述7\n"
+        "- 配角8：描述8\n"
         "\n"
         "场景列表：\n"
         "- scene_id：scene_001\n"
@@ -285,8 +288,8 @@ def test_stage2_material_field_matrix():
         "  - 配角2：第2句\n"
         "  - 配角3：第3句\n"
         "  - 配角4：第4句")
-    assert text.count("- 林舟：") == 1  # cap8 内的角色行只一次
-    assert "- 配角8" not in text  # 第 9 个角色被 cap8 截掉
+    assert text.count("- 林舟：") == 1
+    assert "- 配角8：描述8" in text  # 第 9 个角色不再被截掉
     assert "人物情绪：" not in text and "背景音乐：" not in text \
         and "音频事件：" not in text
     # script 档：台词节整体消失（模态门控），描述字段保留；None 全量有台词
