@@ -234,19 +234,20 @@ class Settings(BaseSettings):
 
     # ---------- 阶段 6：MovieTagGen 移植的开放式生成（2026-11） ----------
     # 喂给模型的输入模态（逗号分隔）：video=关键帧 / script=场景文本 /
-    # dialogue=台词。默认三种全开（full）；关掉某项即对应消融变体，其余
-    # 参数不动——这是 `eval/ablation.py` 的前提，别在这里顺手改别的默认值。
-    mtg_modalities: str = "video,script,dialogue"
+    # dialogue=台词。默认剧情+台词（2027-01-01 拍板；关键帧需显式开启——
+    # 带关键帧的请求有概率让模型直接输出空对象）；关掉或开启某项即对应
+    # 消融变体，其余参数不动——这是 `eval/ablation.py` 的前提，别在这里
+    # 顺手改别的默认值。
+    mtg_modalities: str = "script,dialogue"
     # 每个场景取几张关键帧 / 全片最多几张（超出按场景轮转截断）
     mtg_frames_per_scene: int = 2
     mtg_max_frames: int = 24
     # 仅作全片级的缺省配额，任务显式 Top-N 与单目录上限优先。
     open_default_content_cap: int = Field(default=10, ge=1)
     open_default_content_per_dir: int = Field(default=2, ge=1)
-    # 一次候选生成请求中的场景数、目标目录数和角色数（角色数仅作用于角色级生成）。
+    # 一次候选生成请求中的场景数和目标目录数。
     mtg_scene_batch_size: OpenBatchSize = 1
     mtg_directory_batch_size: OpenBatchSize = 3
-    mtg_character_batch_size: OpenBatchSize = 1
     # 生产评分是开放生成的必经阶段。
     mtg_judge_model: str = "Qwen3.8-27B"
     mtg_judge_temperature: float = 0.0

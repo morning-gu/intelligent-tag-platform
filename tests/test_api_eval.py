@@ -2834,6 +2834,7 @@ def test_open_eval_records_batch_and_web_options(
     client, web_options, web_status, expected_provider,
 ):
     _seed_open_dataset_and_library(client)
+    # 旧请求形状（携带 characters 键）仍被接受：未知键静默忽略（旋钮已移除）
     batch = {"scenes": 4, "directories": 3, "characters": 2}
     start = _open_start_run(client, generation_batch=batch, **web_options)
     assert start.status_code == 200, start.text
@@ -2841,7 +2842,7 @@ def test_open_eval_records_batch_and_web_options(
     assert run_id.startswith("run-") and len(run_id.split("-")) == 4
     assert _await_terminal(client, run_id, base=_OPEN)["status"] == "succeeded"
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
-    assert meta["generation_batch"] == batch
+    assert meta["generation_batch"] == {"scenes": 4, "directories": 3}
     assert meta["web_memes_enabled"] is web_options.get("web_memes_enabled", False)
     assert meta["web_memes_provider"] == expected_provider
     report = client.get(f"{_OPEN}/runs/{run_id}/report").json()
@@ -2850,7 +2851,7 @@ def test_open_eval_records_batch_and_web_options(
     audit_dir = Path(client.app.state.settings.open_eval_output_root) / run_id / "audit"
     audit_path = next(audit_dir.glob("*.json"))
     audit = json.loads(audit_path.read_text(encoding="utf-8"))
-    assert audit["params"]["generation_batch"] == batch
+    assert audit["params"]["generation_batch"] == {"scenes": 4, "directories": 3}
     for branch in ("derived","generic"):
         assert audit["web_search"][branch]["status"] == web_status
         assert audit["web_search"][branch]["budget"] == 5
@@ -2858,9 +2859,10 @@ def test_open_eval_records_batch_and_web_options(
     assert _open_start_run(client, generation_batch={
         "scenes": 4, "directories": 17,
     }).status_code == 422
+    # characters 旋钮已移除：越界 characters 值不再触发 422（整键忽略）
     assert _open_start_run(client, generation_batch={
         "scenes": 4, "directories": 3, "characters": 17,
-    }).status_code == 422
+    }).status_code == 200
     assert _open_start_run(
         client, web_memes_enabled=True, web_memes_provider="invalid",
     ).status_code == 422

@@ -311,8 +311,8 @@ def test_generation_failure_is_not_replayed_as_a_whole_movie(tmp_path, content_f
     rid = service.start(dict(mode="all"), library=library, concurrency=1,
                         dataset_root=str(tmp_path), wait=True)
     assert service.get(rid).failed == 1
-    # 夹具双场景 → 2 个场景批;每批 "{}" 解析失败重试一次 → 4 次调用
-    assert len(calls) == 4 and all(":attempt0:stage1:" in rid for rid in calls)
+    # 夹具双场景 → 2 个场景批;每批 "{}" 解析失败后再重试两次 → 6 次调用
+    assert len(calls) == 6 and all(":attempt0:stage1:" in rid for rid in calls)
 
 
 def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_path, content_fixture):
@@ -352,7 +352,7 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
             system = messages[0]["content"]
             body = messages[-1]["content"]
             if ":review:" in run_id:
-                scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
+                scenes = re.findall(r"^- scene_id：(\S+)$", body, re.M)
                 if system.startswith("## 开放标签纯文本质量评分"):
                     assert not scenes
                     review_calls.append(("quality", run_id, [], scenes))
@@ -380,13 +380,14 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
 
     content_review_calls = [c for c in review_calls if c[0] == "content"]
     scene_review_calls = [c for c in review_calls if c[0] == "scene"]
-    # 物理隔离：全片级走全片协议，场景级按批内编号合并同名标签且只携带对应场景材料
-    assert len(content_review_calls) == 1 and len(scene_review_calls) == 1
+    # 物理隔离：全片级走全片协议；场景级按 Target 分组（拍板 8）——
+    # 每场景一请求、材料只含本场景
+    assert len(content_review_calls) == 1 and len(scene_review_calls) == 3
     assert content_review_calls[0][3] == ["s1", "s2", "s3"]
-    scene_entries = scene_review_calls[0][2]
-    assert [bid for bid, _, _ in scene_entries] == [str(i) for i in range(1, len(scene_entries) + 1)]
-    assert [sid for _, _, sid in scene_entries] == sorted([sid for _, _, sid in scene_entries])
-    assert scene_review_calls[0][3] == ["s1", "s2", "s3"]
+    assert sorted(scenes for *_, scenes in scene_review_calls) == [["s1"], ["s2"], ["s3"]]
+    for _, request_rid, entries, scenes in scene_review_calls:
+        assert [bid for bid, _, _ in entries] == [str(i) for i in range(1, len(entries) + 1)]
+        assert {sid for _, _, sid in entries} == set(scenes)
 
     report = json.loads((run / "report.json").read_text(encoding="utf8"))
     assert report["summary"]["pass_rate"] == 1
@@ -636,13 +637,13 @@ def test_open_eval_character_report_and_rereview(tmp_path, content_fixture):
     child = service.rereview(rid)
     assert child["reviewed"] == 1 and child["review_failed"] == 0
 
-    # 旧快照缺少 characters 字段时，从配置补默认值；不再接受旧元组/列表形式且执行 1-16 校验
+    # 旧快照缺 scenes/directories 字段时，从配置补默认值；不再接受旧元组/列表形式且执行 1-16 校验
     from tagplatform.schemas.generation import OpenGenerationBatch
 
-    assert OpenGenerationBatch.from_value({"scenes": 2, "directories": 3}, cfg) == OpenGenerationBatch(2, 3, 1)
+    assert OpenGenerationBatch.from_value({"scenes": 2, "directories": 3}, cfg) == OpenGenerationBatch(2, 3)
     for invalid_value in ((2, 3), [2, 3], {"scenes": 0}):
         with pytest.raises(ValueError):
             OpenGenerationBatch.from_value(invalid_value, cfg)
-    for bad_args in ((0, 1, 1), (1, 17, 1), (True, 1, 1)):
+    for bad_args in ((0, 1), (1, 17), (True, 1)):
         with pytest.raises(ValueError):
             OpenGenerationBatch(*bad_args)
