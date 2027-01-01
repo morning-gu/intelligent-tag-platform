@@ -122,6 +122,8 @@ class FilmMaterial:
         return cls(content, modalities, parts, frozenset(visible))
 
     def for_scenes(self, scene_ids) -> "FilmMaterial":
+        # 留观：scope="character" 的材料经本方法派生会静默丢 _character 状态
+        # （派生结果按 scene 口径渲染，现无调用方触达）——角色级场景子集须走 for_character。
         allowed = frozenset(filter(None, scene_ids))
         base = self._selected or tuple(scene.scene_id for scene in self.content.content.scenes)
         return FilmMaterial(

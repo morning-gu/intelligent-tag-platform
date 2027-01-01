@@ -227,6 +227,77 @@ def test_prefix_frame_interleave_order(content_fixture):
     assert first + "\n" + second == unified
 
 
+def test_prefix_frame_interleave_order_no_audio(content_fixture):
+    """audio=False（stage2 调用点）帧穿插序与 audio=True 版对称：块间空行由
+    尾随 \\n 重建，块携带 text parts 折叠 == stage2_material 全文（逐字节）。"""
+    from tagplatform.schemas.content import AudioEvent
+    from tagplatform.services.content.materials import scene_block, stage2_material
+    from tagplatform.services.generation.open.render import prefix
+
+    film = content_fixture.model_copy(deep=True)
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(
+            update={
+                "scene_id": sid,
+                "description": f"剧情{sid}",
+                "background_music": "低沉弦乐",
+                "audio_events": [
+                    AudioEvent(event_type="ambient", description="雨声淅沥", start_ms=0, end_ms=1000)
+                ],
+            }
+        )
+        for sid in ("s1", "s2")
+    ]
+    scenes = film.content.scenes
+    frames = {sid: (f"data:image/jpeg;base64,{sid}",) for sid in ("s1", "s2")}
+    parts = list(prefix(film, scenes, None, frames, audio=False))
+    assert [p["type"] for p in parts] == ["text", "text", "image_url", "text", "text", "image_url"]
+    first, second = parts[0]["text"], parts[3]["text"]
+    # 首 part 携带统一头 + 场景列表节头 + 首块；audio=False 块无音频行
+    assert first.startswith("影片标题：《") and "场景列表：" in first and "scene_id：s1" in first
+    assert "背景音乐：" not in first and "背景音乐：" not in second
+    assert first.endswith("\n") and not second.endswith("\n")
+    assert second == scene_block(scenes[1], None, audio=False)
+    assert parts[1]["text"] == "〔关键帧〕s1 第 1/1 张"
+    assert parts[2]["image_url"]["url"] == "data:image/jpeg;base64,s1"
+    assert parts[4]["text"] == "〔关键帧〕s2 第 1/1 张"
+    assert parts[5]["image_url"]["url"] == "data:image/jpeg;base64,s2"
+    # 无帧单 part 与有帧折叠文本（尾随 \n 经 request() join 重建空行）逐字节一致
+    unified = stage2_material(film, None)
+    assert "背景音乐：" not in unified
+    assert list(prefix(film, scenes, None, {}, audio=False))[0]["text"] == unified
+    assert first + "\n" + second == unified
+
+
+def test_prefix_frame_mixed_subset_interleave(content_fixture):
+    """chunk 内仅部分场景有帧：无帧场景的 text part 直接跟上一场景帧 parts
+    之后；块携带 text parts 折叠（尾随 \\n 重建恰好一个空行，R1）仍 ==
+    stage1_chunk_material 全文（逐字节）。"""
+    from tagplatform.services.content.materials import scene_block, stage1_chunk_material
+    from tagplatform.services.generation.open.render import prefix
+
+    film = content_fixture.model_copy(deep=True)
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(update={"scene_id": sid, "description": f"剧情{sid}"})
+        for sid in ("s1", "s2")
+    ]
+    scenes = film.content.scenes
+    parts = list(prefix(film, scenes, None, {"s1": ("data:image/jpeg;base64,s1",)}, audio=True))
+    # part 序 = [text(头+block1), (帧1), text(block2)]——s2 无帧标/图片，
+    # 其 text part 直接跟 s1 帧 parts 之后
+    assert [p["type"] for p in parts] == ["text", "text", "image_url", "text"]
+    first, last = parts[0]["text"], parts[3]["text"]
+    assert first.startswith("影片标题：《") and "场景列表：" in first and "scene_id：s1" in first
+    assert first.endswith("\n") and not last.endswith("\n")
+    assert parts[1]["text"] == "〔关键帧〕s1 第 1/1 张"
+    assert parts[2]["image_url"]["url"] == "data:image/jpeg;base64,s1"
+    assert last == scene_block(scenes[1], None)
+    # 尾随 \n 经 request() join 重建块间恰好一个空行，折叠 == 无帧单 part 全文
+    unified = stage1_chunk_material(film, scenes, None)
+    assert list(prefix(film, scenes, None, {}, audio=True))[0]["text"] == unified
+    assert first + "\n" + last == unified
+
+
 def test_stage2_material_parts_no_audio(content_fixture):
     """proposals(audio=False)（stage2 调用点）组装的 prompt 无背景音乐/音频事件行。"""
     import json
