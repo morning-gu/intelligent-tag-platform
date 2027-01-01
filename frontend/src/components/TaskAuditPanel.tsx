@@ -62,7 +62,7 @@ const MODALITY_LABELS: Record<string, string> = {
   frame: '关键帧 (frame)',
 }
 
-/** 联网目录任务类型词表（v6 归纳 + v5 分类/新词）。 */
+/** 联网目录任务类型词表（多轮调用归纳 + 分类/新词）。 */
 const DIR_TASK_TYPE_LABELS: Record<string, string> = {
   classify: '分类',
   newword: '新词',
@@ -739,7 +739,7 @@ const DROPPED_TAG_COLUMNS: TableProps<WebSearchDroppedTag>['columns'] = [
 ]
 
 /** 单个 dir_online 目录的联网搜索审计块：任务类型、检索、命中与抽取。
- * v6 归纳条目（task_type='summary'）任务类型显示「归纳」，描述项增加
+ * 多轮调用归纳条目（task_type='summary'）任务类型显示「归纳」，描述项增加
  * 耗时，dropped 非空时列出被过滤标签；双发（bocha both）条目再显示
  * AI 检索词与二跳补查摘要。 */
 function WebSearchDirAuditBlock({ dir }: { dir: WebSearchDirAudit }) {
@@ -782,9 +782,9 @@ function WebSearchDirAuditBlock({ dir }: { dir: WebSearchDirAudit }) {
             {
               key: 'counts',
               label: '抽取产出',
-              // v6 归纳条目（summary）的计数语义不同：catalog_count 记固定
+              // 多轮调用归纳条目（summary）的计数语义不同：catalog_count 记固定
               // 值标签数、new_tag_count 记泛化值标签数，tags_raw_count 是
-              // 模型原始产出数（保留+被过滤）；v5 分类/新词条目维持旧文案
+              // 模型原始产出数（保留+被过滤）；分类/新词条目维持旧文案
               children: isSummary
                 ? `固定值 ${dir.catalog_count} 条 · 泛化值 ${dir.new_tag_count} 条` +
                   `（模型原始产出 ${dir.tags_raw_count ?? 0} 条，被过滤 ${dropped.length} 条）`

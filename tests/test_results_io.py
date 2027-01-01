@@ -13,7 +13,8 @@
 - 读侧容错：缺可选键的行回落 dataclass 默认值（asset_name 缺失 → 空串），
   与 T2 协议"坏文件宁弃勿假"的读侧约定互不干扰。
 - 联网标签增量：`tag_type` 随行往返、旧任务行缺键回落 None；`GenerationPolicy`
-  新策略字段缺省回落多轮调用流程 + 定制关键字（旧任务的策略 JSON 形态）。
+  新策略字段缺省回落多轮调用 + 默认工具集（`("multi_turn", None)`，旧任务的
+  策略 JSON 形态）。
 """
 
 from tagplatform.services.generation.base import (

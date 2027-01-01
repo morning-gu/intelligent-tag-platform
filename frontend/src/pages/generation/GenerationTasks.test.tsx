@@ -1295,7 +1295,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     const detailSection = await screen.findByLabelText('任务详情')
     fireEvent.click(await within(detailSection).findByRole('tab', { name: '审计' }))
 
-    // 任务类型「归纳」+ 耗时描述项（关键字来源/关键字已随 v7 类型清理退役）
+    // 任务类型「归纳」+ 耗时描述项
     expect(await within(detailSection).findByText('归纳')).toBeInTheDocument()
     expect(within(detailSection).getByText('1.2 秒')).toBeInTheDocument()
     expect(within(detailSection).queryByText('关键字来源')).not.toBeInTheDocument()
@@ -1306,7 +1306,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
       '1 条词命中 1 条，已合并追问',
     )).toBeInTheDocument()
 
-    // 抽取产出按归纳语义呈现（非 v5「分类/新词」旧文案）：固定值/泛化值 +
+    // 抽取产出按归纳语义呈现（非「分类/新词」旧文案）：固定值/泛化值 +
     // 模型原始产出（tags_raw_count）与被过滤（dropped 长度）
     expect(within(detailSection).getByText(
       '固定值 1 条 · 泛化值 1 条（模型原始产出 3 条，被过滤 1 条）',

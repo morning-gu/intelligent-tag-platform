@@ -1,4 +1,4 @@
-﻿"""联网搜索归纳输出解析（extract_citations / parse_websearch_summary）
+"""联网搜索归纳输出解析（extract_citations / parse_websearch_summary）
 的校验契约测试。
 
 契约：

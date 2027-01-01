@@ -98,9 +98,6 @@ export const SEARCH_PROVIDER_LABELS: Record<string, string> = {
   wikipedia: '维基百科',
 }
 
-/** 联网搜索供应商下拉兜底（后端策略字段默认 bocha）。 */
-export const SEARCH_PROVIDER_FALLBACK = ['baidu', 'bocha', 'wikipedia']
-
 /** 联网搜索评测工具标识中文展示（评测页起跑表单「工具」与报告头共用；
  * 键集与 api/evalWebsearch 的 WebSearchToolId 词表一致——douban 豆瓣获奖
  * 页直查增益腿仅多轮调用可勾）。 */

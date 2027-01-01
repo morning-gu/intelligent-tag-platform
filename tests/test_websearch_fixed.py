@@ -461,6 +461,28 @@ def _page(title: str, text: str, url: str = "https://example.test/award",
     return {"name": name or f"《{title}》获奖记录", "url": url, "summary": text}
 
 
+def test_fixed_empty_tools_raise_at_entry(content_fixture):
+    """固定调用 + 空工具集：入口校验即抛，不进 per-dir 循环。"""
+    _seed_library()
+    with pytest.raises(ValueError, match="固定调用策略只能选择一个工具"):
+        WebSearchProducer().produce(
+            _spec(content_fixture,
+                  policy=GenerationPolicy(websearch_strategy="fixed",
+                                          search_tools=[])),
+            _RecordingLLM(), MOCK_EMBEDDER)
+
+
+def test_fixed_two_tools_raise_at_entry(content_fixture):
+    """固定调用 + 多工具：入口校验即抛（fixed 单发语义只允许一个工具）。"""
+    _seed_library()
+    with pytest.raises(ValueError, match="固定调用策略只能选择一个工具"):
+        WebSearchProducer().produce(
+            _spec(content_fixture,
+                  policy=GenerationPolicy(websearch_strategy="fixed",
+                                          search_tools=["bocha", "baidu"])),
+            _RecordingLLM(), MOCK_EMBEDDER)
+
+
 def test_producer_lands_classify_and_newword_per_dir(content_fixture):
     """片名 `示例电影`：新词目录产 2 条库外新词 + 分类目录选 1 条 tag_id。"""
     _seed_library()

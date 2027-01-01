@@ -17,11 +17,11 @@
   的 include 通道）；目录描述只进 prompt 作标记口径（v3 曾把全量描述拼进
   检索词，超长指令式查询把引擎排序带偏到描述的题材域，本片资料被
   挤出前排）；
-- **站点限定**（v5）：`settings.search_include_sites`（`|`/`,` 分隔多
+- **站点限定**（固定调用）：`settings.search_include_sites`（`|`/`,` 分隔多
   域）经 `web_search(include=...)` 透传——博查收 `include` 字符串、
   百度收 `sites` 列表。注意博查索引无 baidu.com 系页面，限定百度域
   必然零命中（探针实测）；
-- **二跳检索**（v5）：首轮 LLM 产出含届次/年份数字的奖项名 → 用
+- **二跳检索**（固定调用）：首轮 LLM 产出含届次/年份数字的奖项名 → 用
   「《片名》+奖项名+获奖名单」再检索一轮枚举页（如 1905.com 的完整
   奖项对照页），合并证据后带「逐项枚举核对」提示重问一次 LLM。治的
   是「摘要页省略细分获奖项」型漏检（摘要常只写『最佳导演等奖项』，
@@ -104,8 +104,8 @@ from tagplatform.services.generation.websearch.prompts import (
 )
 from tagplatform.services.generation.websearch.strategy import (
     STRATEGY_MULTI_TURN,
-    WEBSEARCH_STRATEGIES,
     effective_search_tools,
+    validate_websearch_policy,
 )
 from tagplatform.services.generation.websearch.targets import (
     WebSearchDirTarget,
@@ -196,7 +196,7 @@ _MAX_SECOND_HOP_QUERIES = 4
 def _second_hop_queries(title: str, names: tuple[str, ...]) -> tuple[str, ...]:
     """二跳检索词：《片名》+ 奖项名 + 获奖名单。
 
-    v5 口径：首轮 LLM 产出的奖项名含届次/年份（如「第30届金球奖最佳
+    固定调用口径：首轮 LLM 产出的奖项名含届次/年份（如「第30届金球奖最佳
     剧情」），说明资料里已有线索但被「获奖名单」摘要页省略了细分项——
     用奖项名+「获奖名单」再检索一轮可稳定拉到枚举页（如 1905.com 的
     完整奖项对照页，含最佳导演/编剧/配乐等全部细分项）。不带届次/
@@ -247,7 +247,7 @@ def _cited_evidence(title: str, hits: list[SearchHit], refs: tuple[int, ...],
 
     `refs` 是 `SummaryTag.refs`（完整 reason 按出现顺序去重的编号）；落在
     1..len(hits) 之外的编号（模型引了不存在的资料）不产出证据卡。卡号
-    沿用 v5 的「目录内资料序号」全局递增口径——引用第 ref 条资料的标签
+    沿用固定调用的「目录内资料序号」全局递增口径——引用第 ref 条资料的标签
     拿到 `web:{start_index + ref}`，同一条资料在任何标签里卡号一致、
     跨标签不重号；列表按引用出现顺序排列。
     """
@@ -726,14 +726,12 @@ class WebSearchProducer:
         `multi_turn`（多轮调用）走 function calling 智能体
         （`_process_directory_multi_turn`，检索时机与检索词由模型自主决定）。两
         策略共享目标解析（都按 `policy.dir_ids` 过滤目录范围）与 per_dir
-        隔离兜底。策略不在词表（`WEBSEARCH_STRATEGIES`）→ ValueError。
+        隔离兜底。策略/工具组合不合法（`validate_websearch_policy`）→
+        ValueError（含策略不在词表、固定调用非单工具等）。
         """
         settings = self._settings or get_settings()
         strategy = spec.policy.websearch_strategy
-        if strategy not in WEBSEARCH_STRATEGIES:
-            raise ValueError(
-                f"未知的联网搜索策略：{strategy!r}"
-                f"（可选：{'、'.join(WEBSEARCH_STRATEGIES)}）")
+        validate_websearch_policy(strategy, spec.policy.search_tools)
         # 有效工具集（None = 按策略取默认集；固定调用取第一个工具单发，
         # 多轮调用全量下发/注册）
         tools = effective_search_tools(strategy, spec.policy.search_tools)
@@ -912,7 +910,7 @@ class WebSearchProducer:
         output = self._ask(llm, prompt, spec, target, audit_entry)
         audit_entry["parse_dropped"] = output.dropped
 
-        # ---- 二跳检索（v5）：首轮产出含届次/年份的奖项 → 按奖项名再
+        # ---- 二跳检索（固定调用）：首轮产出含届次/年份的奖项 → 按奖项名再
         # 检索一轮枚举页，合并证据后重问一次 LLM。治的是「摘要页省略
         # 细分获奖项」型漏检（如搜狗百科摘要只写『最佳导演等奖项』）
         output, hits, search_error = self._refine_with_second_hop(

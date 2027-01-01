@@ -68,7 +68,7 @@ export interface WebSearchRunSummary {
   f1: number | null
 }
 
-/** 产出标签行（report.json movies[].directories[].tags 行）：v6 起产出
+/** 产出标签行（report.json movies[].directories[].tags 行）：现行产出
  * 契约为固定值/泛化值都带 tag_id（泛化值带生成的 tag_id，固定值为库内词）。
  * tag_type 旧流程行与更早的旧 run 行为 null（无该口径）——按「暂无」呈现。 */
 export interface WebSearchTagRow {
@@ -146,7 +146,7 @@ export interface WebSearchSecondHopHit {
   text: string
 }
 
-/** v7 工具轮审计行（audit entry tool_rounds）：模型每轮 function call 的
+/** 多轮调用工具轮审计行（audit entry tool_rounds）：模型每轮 function call 的
  * 工具名/检索词/命中净增；error 非空 = 该轮失败回执（query 为空/工具
  * 未注册/检索失败）。 */
 export interface WebSearchToolRoundRow {
