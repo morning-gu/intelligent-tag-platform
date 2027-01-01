@@ -100,6 +100,10 @@ def _scene_desc_lines(scene: Scene) -> list[str]:
     空字段整行省略（§4.3）；氛围多值 `、` 连接。内容级/角色级三腿共用
     的描述性字段全集（背景音乐/音频事件仅场景级、人物情绪仅角色级另接
     `_character_emotion_lines`，字段矩阵 §4.1）。
+
+    空值判定用字段原值真值（不做 strip）：纯空白（如 description="  "）
+    视为非空 → 该行仍渲染、值原样——closed 共用原语的原口径，行为不改
+    （T6 评审留观，test_content_materials 钉断言防漂移）。
     """
     lines: list[str] = []
     if scene.description:
@@ -199,8 +203,9 @@ def _render_material(head_lines: list[str],
                      section_title: str = "场景列表：") -> str:
     """头行 + 空行 + 节标题 + 场景块（块间空行）→ 单字符串。
 
-    无场景块时不输出节标题（空节不输出标题，Review Focus 2 的节级
-    口径）；输出无尾随换行。头行由调用方给：内容级/场景级传
+    无场景块时不输出节标题（空节不输出标题——closed/open 共用原语的
+    节级口径，两端测试分别锁定）；输出无尾随换行。头行由调用方给：
+    内容级/场景级传
     `_header_lines(content)`，角色级传 `_character_head_lines(...)` 并配
     各自节标题（`出场场景：`/`目标角色出场场景台词：`，spec §7/§8）。
     """

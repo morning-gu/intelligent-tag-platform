@@ -99,6 +99,9 @@ def prefix(content, scenes, modalities, frames, *, audio):
     for i, scene in enumerate(scenes):
         text = scene_block(scene, modalities, audio=audio)
         if i == 0:
+            # 「空行 + 场景列表：」拼装与 materials.py `_render_material` 的
+            # 默认 section_title 口径一致（有帧分支无帧折叠互证，字节锁钉住
+            # 全文）——改节头须双侧同步。
             text = "\n".join(_header_lines(content)) + "\n\n场景列表：\n" + text
         if i != last:
             text += "\n"

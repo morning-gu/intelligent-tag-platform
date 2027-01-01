@@ -1121,3 +1121,43 @@ def test_scoring_grouped_by_target(content_fixture):
     assert {tuple(sids) for _, sids, _ in scene_calls} == {("S01",), ("S02",)}
     for _, sids, entries in scene_calls:
         assert {sid for _, _, sid in entries} == set(sids)
+
+
+@pytest.mark.parametrize("count", [19, 20])
+def test_scoring_group_size_boundary_single_batch(content_fixture, count):
+    """组内切片 19/20 边界（T6 评审留观）：单组 19 条 → 不切；恰 20 条
+    （= OPEN_SCORING_BATCH_SIZE）→ 仍单批；>20 才切（21 → 20+1 由
+    test_scoring_grouped_by_target 锁定）。"""
+    import re
+
+    from tagplatform.capabilities.llm.client import LLMResponse
+    from tagplatform.capabilities.llm.scheduling import run_sync
+    from tagplatform.services.content.rendering import FilmMaterial
+    from tagplatform.services.tags.open_scoring.recovery import score
+
+    film = content_fixture.model_copy(deep=True)
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(update={"scene_id": "S01", "description": "单场景"})
+    ]
+    material = FilmMaterial.build(film, {"script"}, None)
+    items = [
+        ScoringItem(f"id_{i}", f"场词{i}", "义", "scene", None, None, Target("scene", "S01"))
+        for i in range(count)
+    ]
+    batches_seen = []
+
+    class Client:
+        def complete(self, messages, run_id, json_mode=True):
+            if messages[0]["content"].startswith("## 开放标签纯文本质量评分"):
+                return quality_reply(messages[-1]["content"])
+            body = messages[-1]["content"]
+            entries = re.findall(r"^- 候选编号：(\d+)\n  - 标签：(.+)\n  - 对应场景：(\S+)", body, re.M)
+            sids = re.findall(r"^- scene_id：(\S+)$", body, re.M)
+            batches_seen.append((len(entries), sids))
+            rows = [indexed_review(int(bid), ids=[sid], reason=sid) for bid, _, sid in entries]
+            return LLMResponse(json.dumps({"reviews": rows}), {}, {}, True)
+
+    found = run_sync(score(Client(), items, material, (0.3, 0.4, 0.3), "r", {}, production=True))
+    assert len(found) == count
+    # 边界不切：恰一个相关性请求、整组单批、材料只含本场景
+    assert batches_seen == [(count, ["S01"])]

@@ -430,7 +430,8 @@ def test_character_material_target_scope():
 
 def test_scene_block_text_contract():
     """`scene_block` 契约（Task 4/6 消费面）：返回无头无节标题的块文本；
-    audio=False 略音频行；空模态集只剩 `- scene_id：` 行。"""
+    audio=False 略音频行；video 档/空模态集只剩 `- scene_id：` 行（帧由
+    调用方组装 parts，文本侧无支持行）。"""
     scene = _content().content.scenes[0]
     assert scene_block(scene, None) == (
         "- scene_id：scene_001\n"
@@ -445,7 +446,17 @@ def test_scene_block_text_contract():
         "  台词：\n"
         "  - 角色A（愤怒）：你为什么要背叛我？\n"
         "  - 角色B：我没有。")
+    # video 单独成档：描述/音频/台词全不渲染 → 块退化为 scene_id 单行
+    assert scene_block(scene, frozenset({"video"})) == "- scene_id：scene_001"
     assert scene_block(scene, frozenset()) == "- scene_id：scene_001"
+    # 纯空白 description 仍渲染该行、值原样（closed 共用原语原口径，
+    # 不做 strip——T6 评审留观，钉断言防漂移）
+    whitespace = Scene(
+        scene_id="scene_ws",
+        time_range=TimeRange(start_ms=0, end_ms=1000),
+        description="  ",
+    )
+    assert scene_block(whitespace, None) == "- scene_id：scene_ws\n  场景描述：  "
 
 
 def test_open_material_empty_sections():

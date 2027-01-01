@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from tagplatform.schemas import ContentJSON
@@ -47,14 +47,6 @@ class CharacterIndex:
     skipped: tuple[SkippedCharacter, ...]
     skip_reasons: dict[str, int]
     scene_order: dict[str, int]
-
-    def union_scene_ids(self, character_ids: Sequence[str]) -> tuple[str, ...]:
-        seen: set[str] = set()
-        for cid in character_ids:
-            profile = self.by_id.get(cid)
-            if profile is not None:
-                seen.update(profile.visible_scene_ids)
-        return tuple(sorted(seen, key=lambda sid: self.scene_order.get(sid, len(self.scene_order))))
 
 
 def build_character_index(

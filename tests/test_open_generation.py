@@ -440,7 +440,7 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
     assert web.audit["derived"]["status"] == "running"
 
 
-def test_open_batch_rejects_characters_key():
+def test_open_batch_ignores_characters_key():
     """合批旋钮仅剩 scenes/directories：characters 键静默忽略（向后兼容旧请求）。"""
     from tagplatform.settings import Settings
 

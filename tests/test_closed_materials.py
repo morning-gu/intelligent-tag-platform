@@ -35,9 +35,9 @@ from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.content import (
     AssetInfo, AudioEvent, Character, CharacterEmotion, ContentBody, Dialogue,
     DialogueEmotion, MetaInfo, Scene, TimeRange)
-from tagplatform.services.generation import GenerationPolicy, GenerationSpec
 from tagplatform.services.content.materials import (
     _dialogue_line, _header_lines, _target_character_line)
+from tagplatform.services.generation import GenerationPolicy, GenerationSpec
 from tagplatform.services.generation.closed.materials import (
     character_desc_material, character_dialogue_material,
     character_relevance_material, content_desc_material,
@@ -227,7 +227,7 @@ def test_content_relevance_no_scenes_omits_list_section():
 
 
 def test_header_cast_cap_and_omission():
-    # 9 个角色 → 恰 8 条 bullet（assemble._MAX_CAST_LINES 口径）
+    # 9 个角色 → 恰 8 条 bullet（content.materials.MAX_CAST_LINES 口径）
     content = _content(characters=[
         Character(character_id=f"c{i}", name=f"角色{i}", description=f"描述{i}")
         for i in range(1, 10)])
@@ -351,8 +351,8 @@ def test_scene_desc_material():
         "  地点：雨夜街头\n"
         "  音频事件：雨声淅沥"
     )
-    # 3 条音频事件 → 恰 2 条 `、` 连接单行（assemble._MAX_AUDIO_EVENTS 口径）；
-    # 背景音乐行渲染在音频事件之前（§7 字段顺序）
+    # 3 条音频事件 → 恰 2 条 `、` 连接单行（content.materials.MAX_AUDIO_EVENTS
+    # 口径）；背景音乐行渲染在音频事件之前（§7 字段顺序）
     scene = Scene(
         scene_id="scene_002",
         time_range=TimeRange(start_ms=200000, end_ms=260000),
