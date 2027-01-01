@@ -235,7 +235,7 @@ it('展示角色生成审计、角色来源和角色目标名称（缺失姓名�
         params: {
           cluster_before_judge: true,
           modalities: ['script'],
-          generation_batch: { scenes: 1, directories: 3, characters: 2 },
+          generation_batch: { scenes: 1, directories: 3 },
           web_memes_enabled: false,
           web_derived_budget: 5,
           web_generic_budget: 5,
