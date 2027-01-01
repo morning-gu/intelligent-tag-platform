@@ -51,34 +51,38 @@ const CONFIG: RuntimeConfig = {
 }
 
 /** closed 组装说明条目（夹具文本为精简版，保留后端常量的特征文案——
- * 「原始资产插入位置」标题与 {content} 占位符，页面按常量名取条目渲染）。 */
+ * system/user 消息结构标题、「# 输入数据」/「# 标签列表」两节与
+ * SCORER_RETRY_HINT 重试口径，页面按常量名取条目渲染）。 */
 const CLOSED_ASSEMBLY_NOTE_TEXT =
-  '组装说明（closed 生成 · 原始资产插入位置）：\n\n' +
-  '1. 模板渲染：{content} 即原始资产文本的插入位置。\n' +
-  '2. 候选标签注入：以「## 候选标签」节插入在渲染后正文之前。\n' +
-  '3. 关键帧：帧目录可用时随请求发送；无帧退化为纯文本请求。'
+  '组装说明（closed 生成 · system/user 消息结构与原始资产插入位置）：\n\n' +
+  '1. 消息结构：closed 生产器 builds_prompt=True，spec.prompt_text 恒空串——各评分腿 prompt = [system, user] 两消息，在 closed/scorer.py 内自拼；system 三段（角色定位段 + 评分标准段 + 输出要求段），候选清单不进 system。\n' +
+  '2. user 两节（原始资产插入位置）：先「# 输入数据」+ 影片材料（materials.py 渲染层，固定文本在前），后「# 标签列表」+ 候选块（按 dir_id 聚合，逐行给出 tag_id/名称/描述/别名）。\n' +
+  '3. 关键帧（visual 腿）：资产帧目录可用时随请求发送（多模态三段式 parts）；0 = 纯文本请求；无帧退化为纯文本请求，不是错误。\n' +
+  '4. 重试：解析失败重调本批（3 轮）——SCORER_RETRY_HINT + 定向违规注记原文拼接在候选块之后，system 不变。'
 
 const CLOSED_CONFIDENCE_CCONS_TEXT =
   '组装说明（置信度 Ccons 评分一致性重评）：\n\n' +
-  '1. 材料：复用生成时的 spec.prompt_text（原始资产已在 {content} 就位）。\n' +
-  '2. 调用：同一 run_id 重复调用 2 次，取三次 Sevi 的方差 As，Ccons = exp(−As/b)。'
+  '1. 材料（v5 证据腿重评）：每轮对启用腿集（desc/dialogue 恒跑、visual 按判据）各调一次 score_evidence（「# 标签列表」候选块单标签）——腿材料/权重/哈希键与生成时同源；visual 腿有帧时带与生成同一组关键帧图片。\n' +
+  '2. 调用：同一 run_id 下重复调用 2 次（第 1 次即生成时的原始判定，不重调）；每轮腿分融合为该轮 Sevi（0–1）。\n' +
+  '3. 计算：三次 Sevi 的总体方差 As，Ccons = exp(−As/b)，b 为波动容忍参数（默认 0.2）。'
 
 const CLOSED_CONFIDENCE_CVER_TEXT =
   '组装说明（置信度 Cver 证据核验 · 原始资产插入位置）：\n\n' +
-  '1. 材料：spec.prompt_text + CLOSED_VERIFICATION_PROMPT（Rn 相关性 / 充分度三档 / T 真实性 / V 可核验性判定表）+ 按模态分节的证据条目。\n' +
-  '2. 调用：带上与生成时同一组关键帧图片；LLM 按模态输出 JSON，本地映射权重菜单后加权求和。'
+  '1. 材料：CLOSED_VERIFICATION_PROMPT（角色定位 + Rn 相关性 / 充分度三档 / T 真实性 / V 可核验性判定表）+「## 影视内容」节——assemble._render_content_text 渲染的原始资产文本（不复用生成契约正文 spec.prompt_text）+ 待核验标签与证据条目。\n' +
+  '2. 调用：资产帧可用时带上与生成时同一组关键帧图片，无帧时纯文本；模型按模态输出 JSON（Rn/sufficiency/T/V），本地映射权重菜单后加权求和。'
 
 const CLOSED_CONFIDENCE_CMOD_TEXT =
   '组装说明（置信度 Cmod 跨模态一致性）：\n\n' +
-  '1. 纯本地计算，不调用 LLM、不注入资产文本；缺模态记 0.5 占位。\n' +
-  '2. Cmod = j·Cs + (1−j)·(1−Cc)，j 默认 0.5。'
+  '1. 纯本地计算，不调用 LLM、不注入资产文本；键集守卫判非 legacy 三元组时恒记 0.5 占位。\n' +
+  '2. Cmod = j·Cs + (1−j)·(1−Cc)，j 为融合系数（默认 0.5）。'
 
-/** 置信度卡头携带资产总标注（精简版，保留特征文案：spec.prompt_text、
- * {content} 插入位置、关键帧、Cmod 不调用 LLM）。 */
+/** 置信度卡头携带资产总标注（精简版，保留特征文案：v5 证据腿重评、
+ * Cver 自拼原始资产材料、关键帧、Cmod 不调用 LLM）。 */
 const CLOSED_CONFIDENCE_ASSETS_TEXT =
-  '携带资产：Ccons 重评与 Cver 核验的 LLM 消息均以 spec.prompt_text ' +
-  '起头——原始资产文本已在模板 {content} 位置渲染就位，资产帧可用时随' +
-  '消息附关键帧图片；Cmod 为纯本地算术，不调用 LLM、不携带资产。'
+  '携带资产：Ccons 重评走 v5 证据腿重评（腿材料与生成同源，visual 腿' +
+  '有帧时带与生成同一组关键帧图片）；Cver 核验不复用生成契约正文，自' +
+  '拼原始资产材料，有帧时附与生成时同一组关键帧图片；Cmod 为纯本地算' +
+  '术，不调用 LLM、不携带资产。'
 
 /** 流水线文案 registry 夹具（与后端 RegistryGroupOut 契约同形）。 */
 const REGISTRY: PromptRegistryGroup[] = [
@@ -86,7 +90,6 @@ const REGISTRY: PromptRegistryGroup[] = [
     module: 'closed',
     title: '闭环生成',
     items: [
-      { name: 'CLOSED_TEMPLATE_TEXT', text: '闭卷生成模板正文' },
       {
         name: 'CLOSED_VERIFICATION_PROMPT',
         text: 'CLOSED_VERIFICATION_PROMPT 正文（五级可核验表）',
@@ -327,7 +330,8 @@ describe('ModelConfig 模型配置中心页（只读）', () => {
       .findByText('Prompt 模板 · 封闭生成（closed）')
       .then((el) => el.closest('.ant-card') as HTMLElement)
     expect(
-      within(closedCard).getByText(/组装说明（closed 生成 · 原始资产插入位置）/, {
+      within(closedCard).getByText(
+        /组装说明（closed 生成 · system\/user 消息结构与原始资产插入位置）/, {
         exact: false,
       }),
     ).toBeInTheDocument()
@@ -344,7 +348,7 @@ describe('ModelConfig 模型配置中心页（只读）', () => {
       .findByText('置信度计算 · 提示词（closed）')
       .then((el) => el.closest('.ant-card') as HTMLElement)
     expect(
-      within(confidenceCard).getByText(/携带资产：Ccons 重评与 Cver 核验/, {
+      within(confidenceCard).getByText(/携带资产：Ccons 重评/, {
         exact: false,
       }),
     ).toBeInTheDocument()
@@ -388,7 +392,7 @@ describe('ModelConfig 模型配置中心页（只读）', () => {
     ).toBeInTheDocument()
     expect(screen.queryByText('置信度计算 · 提示词（closed）')).not.toBeInTheDocument()
     expect(screen.queryByText('① Ccons · 评分一致性重评')).not.toBeInTheDocument()
-    expect(screen.queryByText(/携带资产：Ccons 重评与 Cver 核验/, { exact: false })).not.toBeInTheDocument()
+    expect(screen.queryByText(/携带资产：Ccons 重评/, { exact: false })).not.toBeInTheDocument()
     expect(screen.queryByText('CLOSED_ASSEMBLY_NOTE')).not.toBeInTheDocument()
   })
 })
