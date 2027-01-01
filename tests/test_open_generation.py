@@ -101,6 +101,52 @@ def test_bad_shape_retries_only_current_batch(content_fixture):
     assert [c.args[3] for c in spec.prompt_samples.capture.call_args_list] == ["r:stage1:1:0", "r:stage1:2:1"]
 
 
+def _single_scene_spec(content_fixture):
+    from tagplatform.services.generation.open.types import DirectoryItem
+
+    content_fixture.content.scenes = [content_fixture.content.scenes[0]]
+    content_fixture.content.scenes[0].scene_id = "s"
+    spec = GenerationSpec("t", "a", content_fixture, GenerationPolicy(), "", "r")
+    return spec, [DirectoryItem("甲", "甲", "甲", "")]
+
+
+def test_empty_object_recovered_on_second_retry(content_fixture):
+    from tagplatform.capabilities.prompts.open_generation import GENERATION_RETRY_HINT
+
+    replies = iter(["{}", "{}", '{"tags":[{"tag":"片名","dir":"甲","scenes":["s"]}]}'])
+    calls = []
+
+    class Gateway:
+        def complete(self, messages, run_id, json_mode=True):
+            calls.append(messages[-1]["content"])
+            return LLMResponse(next(replies), {}, {}, True)
+
+    spec, dirs = _single_scene_spec(content_fixture)
+    audit = {}
+    first = run_stage1(spec, Gateway(), dirs, OpenGenerationBatch(1, 1), {"script"}, {}, audit)
+    assert [c.tag for c in first] == ["片名"]
+    assert len(calls) == 3
+    assert GENERATION_RETRY_HINT in calls[1] and calls[2] == calls[1]
+    assert audit["requests"][0]["retry"]["original"] == "{}"
+
+
+def test_empty_object_three_times_raises(content_fixture):
+    from tagplatform.services.generation.open.calls import GenerationRequestError
+
+    replies = iter(["{}", "{}", "{}"])
+    calls = []
+
+    class Gateway:
+        def complete(self, messages, run_id, json_mode=True):
+            calls.append(messages[-1]["content"])
+            return LLMResponse(next(replies), {}, {}, True)
+
+    spec, dirs = _single_scene_spec(content_fixture)
+    with pytest.raises(GenerationRequestError, match="tags 列表"):
+        run_stage1(spec, Gateway(), dirs, OpenGenerationBatch(1, 1), {"script"}, {}, {})
+    assert len(calls) == 3
+
+
 def test_62_requests_fill_eight_slots_and_advance_ready_directory(content_fixture):
     from threading import Barrier, Event, Lock
 

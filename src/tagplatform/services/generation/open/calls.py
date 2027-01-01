@@ -15,6 +15,11 @@ class GenerationRequestError(RuntimeError):
     """已完成请求级重试，避免整片重放。"""
 
 
+# 带关键帧的请求有概率让模型直接输出空对象 {}（2027-01-01 两臂审计：
+# 旧材料结构 7%、统一材料结构 17%），首次之外再给两次重试机会。
+REQUEST_ATTEMPTS = 3
+
+
 async def _request(spec, client, stage, messages, audit, *, batch=1, attempt=0):
     base = f"{spec.run_id}:{stage}:{batch}"
     rid = f"{base}:{attempt}"
@@ -79,7 +84,7 @@ class GenerationPass:
         )
         self.audit.setdefault("requests", []).append(record)
         start = perf_counter()
-        for attempt in range(2):
+        for attempt in range(REQUEST_ATTEMPTS):
             messages = request(self.system, parts, dirs, context)
             rid, response = await _request(self.spec, self.client, self.stage, messages, self.audit,
                                            batch=number, attempt=attempt)
@@ -89,10 +94,11 @@ class GenerationPass:
                 rows = parse_unified_tags(raw)
                 break
             except ValueError as exc:
-                if attempt:
+                if attempt == REQUEST_ATTEMPTS - 1:
                     raise GenerationRequestError(str(exc)) from exc
-                record["retry"] = {"reason": str(exc), "original": raw}
-                context.append(GENERATION_RETRY_HINT)
+                if not attempt:
+                    record["retry"] = {"reason": str(exc), "original": raw}
+                    context.append(GENERATION_RETRY_HINT)
         if self.spec.prompt_samples is not None:
             self.spec.prompt_samples.capture(self.stage, self.client, messages, rid, response)
         record["items"] = len(rows)
