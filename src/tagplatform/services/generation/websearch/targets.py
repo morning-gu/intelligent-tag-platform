@@ -12,10 +12,10 @@
   新词，`origin="generated"`，搜索依据为**目录的描述**
   （`Directory.description`）。
 
-v6 增量：目标对象额外携带 `all_tags`（目录含子目录下全部未废弃标签，
-固定值与泛化值都算，库内顺序）作为新流程的目录全量词表；二分口径
-不变（v5 的 `tags` 仍是不含泛化值的分类候选）。解析另支持 `dir_ids`
-范围过滤（非空时只保留落在范围内的目录，含子目录）。
+多轮调用流程增量：目标对象额外携带 `all_tags`（目录含子目录下全部
+未废弃标签，固定值与泛化值都算，库内顺序）作为多轮调用的目录全量
+词表；二分口径不变（`tags` 仍是不含泛化值的固定调用分类候选）。解析
+另支持 `dir_ids` 范围过滤（非空时只保留落在范围内的目录，含子目录）。
 
 `dir_id` 随库重建会变化，因此解析总是遍历 `library.dirs()` 现查，
 不缓存、不硬编码 id。目录顺序即库内顺序（确定性遍历）。
@@ -59,7 +59,8 @@ class WebSearchDirTarget:
     - `tags`：classify 时的候选词表（含子目录，未废弃且 `val_fixed`，
       库内顺序）；newword 时恒为空元组；
     - `all_tags`：目录（含子目录）下全部未废弃标签——固定值与泛化值都
-      算，库内顺序（v6 新流程的目录全量词表；`tags` 仍是 v5 分类候选）；
+      算，库内顺序（多轮调用流程的目录全量词表；`tags` 仍是固定调用的
+      分类候选）；
     - `description`：检索与 prompt 的依据文本（新词任务的主输入，
       classify 任务也随行进 prompt 帮模型理解目录口径）。
     """
@@ -70,7 +71,7 @@ class WebSearchDirTarget:
     description: str
     task_type: str
     tags: tuple[TagDef, ...] = ()
-    # v6 增量：目录全量词表（不含废弃行；固定值 + 泛化值）
+    # 多轮调用流程增量：目录全量词表（不含废弃行；固定值 + 泛化值）
     all_tags: tuple[TagDef, ...] = ()
 
     @property
@@ -96,7 +97,7 @@ def _active_tags(library: TagLibrary, dir_id: str) -> tuple[TagDef, ...]:
 def _non_deprecated_tags(library: TagLibrary, dir_id: str) -> tuple[TagDef, ...]:
     """目录（含子目录）内全部未废弃标签：固定值与泛化值都算，库内顺序。
 
-    v6 新流程的目录全量词表——泛化值行（「该目录收自由文本值」的声明）
+    多轮调用流程的目录全量词表——泛化值行（「该目录收自由文本值」的声明）
     也要进词表让模型产出对应类型；是否可用作分类候选仍由 `_active_tags`
     单独裁定（二分口径不变）。
     """

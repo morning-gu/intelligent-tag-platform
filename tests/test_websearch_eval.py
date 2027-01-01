@@ -3,8 +3,8 @@
 夹具镜像 tests/test_open_eval.py（迷你 MovieTags 数据集 + 文件 DB + 联网
 夹具标签库 _WS_DIRS/_WS_TAGS），runner 契约测试不跑真管线：monkeypatch
 `websearch_service.WebSearchProducer` 名字把 producer 换成
-FakeWebSearchProducer 工厂（canned ProducedTag + v7 审计条目），管线行为
-已有 test_generation_websearch.py 覆盖。真值为 Task 7 新格式
+FakeWebSearchProducer 工厂（canned ProducedTag + 多轮调用审计条目），管线行为
+已有 test_websearch_fixed.py 覆盖。真值为 Task 7 新格式
 gt/websearch.csv（movieId,dirName,tagName）。本测试无评审替身——联网
 搜索评测没有评审步骤（produce 统计型）。
 
@@ -24,7 +24,7 @@ gt/websearch.csv（movieId,dirName,tagName）。本测试无评审替身——�
 7. cancel 契约：在途片跑完、结果保留、status=cancelled；
 8. history 指标三键（precision / recall / f1）由
    websearch_report._read_websearch_summary 读 report.json；报告组装的
-   专断言在 test_websearch_report_v6.py；
+   专断言在 test_websearch_report.py；
 9. producer 注入：run 级 settings 副本构造（服务模块的
    WebSearchProducer 名字被 monkeypatch，起跑内构造）。
 """
@@ -131,11 +131,11 @@ _AUDIT_DIRS = (
 
 
 class FakeWebSearchProducer:
-    """WebSearchProducer 替身：canned 产出 + v7 审计条目 + 调用记录。
+    """WebSearchProducer 替身：canned 产出 + 多轮调用审计条目 + 调用记录。
 
     - 记录每次 produce 的 (task_id, asset_id, run_id)——
       websearch 运行器无 audit 目录契约，无需镜像审计落盘；
-    - `audit_out` 传入且 `audit_on_produce` 为真时按 v7 形态填一个
+    - `audit_out` 传入且 `audit_on_produce` 为真时按多轮调用形态填一个
       directories 列表（联网夹具库两目录，库序；tags 空列表——分组由
       运行器按产出标签的 dir_id 做）；`audit_on_produce=False` 模拟
       无审计条目的替身/旧形态（标签按自带 dir_id 归组）；
@@ -603,7 +603,7 @@ def test_run_completes_writes_directory_rows_and_metrics(websearch_setup):
     # meta 口径快照（新格式真值 + 策略/工具按 policy 取，不读 producer 类属性）
     meta = _read_meta(svc, run_id)
     assert meta["dataset"]["id"] == "websearch"
-    assert meta["prompt"] == {"mode": "websearch", "version": "websearch-v7",
+    assert meta["prompt"] == {"mode": "websearch", "version": "websearch-multi-turn",
                               "strategy": "multi_turn",
                               "tools": ["bocha", "douban"]}
     assert meta["gt"]["directories"] == ["获奖情况/荣誉", "素材来源"]
@@ -683,7 +683,7 @@ def test_zero_output_movie_synthesizes_empty_directory_entries(websearch_setup):
         assert entry["queries"] is None and entry["hit_count"] is None
         assert entry["note"] == "资产片名为空，无法检索"
         assert entry["dir_id"] in ("dir_ws_award", "dir_ws_source")
-        # 双发审计键与 v5 正常条目一致：合成条目不带（未检索过）
+        # 双发审计键与固定调用正常条目一致：合成条目不带（未检索过）
         assert "ai_queries" not in entry and "search_error" not in entry
         assert "second_hop" not in entry
 
@@ -1123,7 +1123,7 @@ def test_policy_multi_tools_flow_to_meta_and_calibre(websearch_setup):
 
 
 def test_fixed_strategy_run_meta_prompt(websearch_setup):
-    """固定调用起跑：meta["prompt"] 记 websearch-v5 / strategy=fixed。"""
+    """固定调用起跑：meta["prompt"] 记 websearch-fixed / strategy=fixed。"""
     from tagplatform.services.generation.base import GenerationPolicy
 
     svc, _ = websearch_setup()
@@ -1132,20 +1132,20 @@ def test_fixed_strategy_run_meta_prompt(websearch_setup):
                        policy=GenerationPolicy(websearch_strategy="fixed"))
     assert svc.get(run_id).status == "succeeded"
     meta = _read_meta(svc, run_id)
-    assert meta["prompt"]["version"] == "websearch-v5"
+    assert meta["prompt"]["version"] == "websearch-fixed"
     assert meta["prompt"]["strategy"] == "fixed"
     assert meta["prompt"]["tools"] == ["bocha"]
 
 
 def test_run_completes_multi_turn_meta_prompt(websearch_setup):
-    """多轮调用缺省起跑：meta["prompt"] 记 websearch-v7 /
+    """多轮调用缺省起跑：meta["prompt"] 记 websearch-multi-turn /
     strategy=multi_turn + 实际使用的默认工具列表；报告 calibre 策略/工具
     行同口径。"""
     svc, fake = websearch_setup()
     run_id = svc.start("websearch", {"mode": "all"},
                        library=try_load_library(), wait=True)
     meta = _read_meta(svc, run_id)
-    assert meta["prompt"] == {"mode": "websearch", "version": "websearch-v7",
+    assert meta["prompt"] == {"mode": "websearch", "version": "websearch-multi-turn",
                               "strategy": "multi_turn",
                               "tools": ["bocha", "douban"]}
     report = json.loads((_run_dir(svc, run_id) / "report.json")
@@ -1271,7 +1271,7 @@ def test_retry_guard_policy_saved_before_rename(websearch_setup, tmp_path):
     meta["policy"] = {
         **{k: v for k, v in meta["policy"].items()
            if k not in ("websearch_strategy", "search_tools")},
-        "websearch_flow": "v7", "search_provider": "bocha"}
+        "websearch_flow": "agent", "search_provider": "bocha"}
     meta_path.write_text(json.dumps(meta), encoding="utf-8")
     with pytest.raises(EvalValidationError, match="策略字段改名之前"):
         svc.retry(run_id)

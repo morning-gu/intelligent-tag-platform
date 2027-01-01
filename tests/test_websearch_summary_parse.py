@@ -34,7 +34,7 @@ from tagplatform.services.generation.websearch.parse import (
 from tagplatform.services.tags.library import TagDef
 
 
-def _v6_tags() -> tuple[TagDef, ...]:
+def _agent_tags() -> tuple[TagDef, ...]:
     """解析测试用的两枚标签：g1=金鸡奖（泛化值）、s1=小说改编（固定值）。"""
     return (
         TagDef(tag_id="g1", dir_id="dir_award", tag_name="金鸡奖",
@@ -46,7 +46,7 @@ def _v6_tags() -> tuple[TagDef, ...]:
 
 
 def _tags_by_id() -> dict:
-    return {t.tag_id: t for t in _v6_tags()}
+    return {t.tag_id: t for t in _agent_tags()}
 
 
 def test_extract_citations_accepts_common_variants():
@@ -56,7 +56,7 @@ def test_extract_citations_accepts_common_variants():
 
 
 def test_parse_summary_keeps_valid_tags_and_drops_invalid_with_cause():
-    tags = _v6_tags()  # g1=金鸡奖(val_generalized)、s1=小说改编(val_fixed)
+    tags = _agent_tags()  # g1=金鸡奖(val_generalized)、s1=小说改编(val_fixed)
     content = json.dumps({"tags": [
         {"tag_id": "g1", "tag_name": "第33届中国电影金鸡奖最佳故事片奖", "reason": "资料明确记载[2]"},
         {"tag_id": "s1", "tag_name": "小说改编", "reason": "改编自同名小说[1]"},
@@ -80,7 +80,7 @@ def test_parse_summary_keeps_valid_tags_and_drops_invalid_with_cause():
 
 
 def test_parse_summary_fixed_tag_uses_library_name():
-    tags = _v6_tags()
+    tags = _agent_tags()
     content = json.dumps({"tags": [{"tag_id": "s1", "tag_name": "小说 改编", "reason": "[1]"}]})
     out = parse_websearch_summary(content, tags_by_id={t.tag_id: t for t in tags}, hit_count=1)
     assert out.kept[0].name == "小说改编"
@@ -89,7 +89,7 @@ def test_parse_summary_fixed_tag_uses_library_name():
 def test_parse_summary_prior_kept_blocks_duplicates_for_retry_round():
     """引用补救轮的 prior_kept：首轮已产出的行占去重名额——补救轮重复
     输出同 tag_id / 同泛化名按 CAUSE_DUPLICATE 过滤，只有新行可产出。"""
-    tags = _v6_tags()  # g1=金鸡奖(val_generalized)、s1=小说改编(val_fixed)
+    tags = _agent_tags()  # g1=金鸡奖(val_generalized)、s1=小说改编(val_fixed)
     tags_by_id = {t.tag_id: t for t in tags}
     first = parse_websearch_summary(json.dumps({"tags": [
         {"tag_id": "s1", "tag_name": "小说改编", "reason": "改编自同名小说[1]"},
@@ -116,7 +116,7 @@ def test_parse_summary_strips_trailing_parenthetical():
     《教父》，制片人…）」应只显示「第45届奥斯卡金像奖最佳影片」）——
     prompt 规则层已约束，解析侧兜底；全角/半角、多段连续剥，中缀括号
     保留。"""
-    tags = _v6_tags()
+    tags = _agent_tags()
     tags_by_id = {t.tag_id: t for t in tags}
     content = json.dumps({"tags": [
         # 全角单段（真实捕获形态：英文原名+片名+获奖人）
@@ -147,7 +147,7 @@ def test_parse_summary_parenthetical_strip_edge_cases():
     # helper 直测：剥空返回空串
     assert strip_trailing_parenthetical("（仅附注）") == ""
     assert strip_trailing_parenthetical("（a）(b)") == ""
-    tags = _v6_tags()  # g1=金鸡奖(val_generalized)
+    tags = _agent_tags()  # g1=金鸡奖(val_generalized)
     tags_by_id = {t.tag_id: t for t in tags}
     content = json.dumps({"tags": [
         # 剥空 → 名称不合法
@@ -179,7 +179,7 @@ def test_duplicate_after_uncited_row_is_kept():
 
     去重只在通过引用校验之后生效——第一条同名行因无引用被过滤后，
     第二条带有效引用的同名行照常产出，而不是被判「重复」。"""
-    tags = _v6_tags()
+    tags = _agent_tags()
     content = json.dumps({"tags": [
         {"tag_id": "g1", "tag_name": "第33届金鸡奖最佳影片", "reason": "没有引用"},
         {"tag_id": "g1", "tag_name": "第33届金鸡奖最佳影片", "reason": "资料明确记载[1]"},

@@ -30,9 +30,9 @@ open 的 review/rereview/diagnostics 全链路不存在。
 
 **单片结果行**：`WebSearchMovieResult.directories` 按目录分组
 （produce 审计条目为序 + 标签自带 dir_id 兜底归组），条目带
-queries/hit_count/elapsed_ms（v7 审计键，v5 行没有）与
+queries/hit_count/elapsed_ms（多轮调用审计键，固定调用行没有）与
 tags/dropped/note——报告按 tool_rounds 键判漏斗
-口径（v5 行 funnel None）。
+口径（固定调用行 funnel None）。
 
 **producer 注入**：registry 单例 `WebSearchProducer()` 无 run 级 settings；
 本服务起跑时按 run 级 settings 副本构造新实例并 `dataclasses.replace`
@@ -159,11 +159,11 @@ class WebSearchMovieResult:
 
     - `directories`：按目录分组的产出（`_movie_directories` 组装，以
       produce 审计条目为序）：条目含 `dir_id`/`dir_name`/`note`/`tags`
-      /`dropped` 与 v7 流程的 `tool_rounds`/`tool_round_count`/`queries`
+      /`dropped` 与多轮调用流程的 `tool_rounds`/`tool_round_count`/`queries`
       /`hit_count`/`elapsed_ms`；`tags` 行 `{"tag_id","tag_name",
       "tag_type","origin","reason","evidence":[{"description","url"}]}`，
       `dropped` 行 `{"tag_id","tag_name","reason","cause"}`（归纳审计
-      过滤）。v5 行的条目没有 tool_rounds/elapsed_ms 等键
+      过滤）。固定调用行的条目没有 tool_rounds/elapsed_ms 等键
       （报告按 tool_rounds 键判漏斗口径）；
     - `ok=False` 时 `error` 记最后一次 produce 异常（含异常类型名），
       directories 清空（半截产出不可信）；ok 片没有任何目录条目时
@@ -261,9 +261,9 @@ def _movie_directories(produced: list[ProducedTag], audit: dict,
     审计里没有条目的目录（测试替身、旧形态——Review Focus）按标签自带
     `dir_id` 补一个只含 `tags` 的条目，否则指标会凭空少算。
 
-    审计条目的 v7 专属键（tool_rounds/tool_round_count/elapsed_ms）与双发
-    审计键（ai_queries/search_error/second_hop）只在条目真的带了该
-    键时透传——v5 审计条目没有它们，结果行因此也没有（报告按
+    审计条目的多轮调用专属键（tool_rounds/tool_round_count/elapsed_ms）与
+    双发审计键（ai_queries/search_error/second_hop）只在条目真的带了该
+    键时透传——固定调用审计条目没有它们，结果行因此也没有（报告按
     tool_rounds 键判漏斗口径）。`note` 取审计条目的
     skipped_reason / dir_error（运行器没有 note 直传渠道）。
     `dir_names`（dir_id → 目录名）来自起跑库快照：审计条目缺 dir_name
@@ -298,9 +298,9 @@ def _movie_directories(produced: list[ProducedTag], audit: dict,
             "tags": grouped.pop(dir_id, []),
             "dropped": entry.get("dropped") or [],
         }
-        # 双发审计的 AI 腿与二跳留痕：只在条目带了该键时透传（v5 单发
-        # /旧 run 审计没有，结果行不强加；报告层原样拷贝本行进
-        # report.json/live.json，无需另改）。v7 的工具轮次审计键
+        # 双发审计的 AI 腿与二跳留痕：只在条目带了该键时透传（固定调用
+        # 单发/旧 run 审计没有，结果行不强加；报告层原样拷贝本行进
+        # report.json/live.json，无需另改）。多轮调用的工具轮次审计键
         # （tool_rounds/tool_round_count）与交稿剥离留痕
         # （finalize_tools_stripped/post_finalize_tool_calls——2026-12-25
         # 指令遵循修复的量化口径）同一口径：带键即透传。
@@ -597,7 +597,7 @@ class WebSearchEvalService:
                            if library_xlsx_md5 else {})},
             "policy": {key: value for key, value in asdict(context.policy).items()
                        if key != "generation_batch"},
-            # prompt 口径版本按策略取（fixed 起跑记 websearch-v5，不读
+            # prompt 口径版本按策略取（fixed 起跑记 websearch-fixed，不读
             # producer 类属性——那只是缺省策略的版本）；strategy 与实际
             # 使用的有效工具集（None 未指定按策略取默认集）一并留痕
             "prompt": {"mode": "websearch",

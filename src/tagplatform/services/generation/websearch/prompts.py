@@ -13,10 +13,10 @@ mode，读取表空置但设施保留），而本模式声明 `builds_prompt = T
 （自拼多段消息、含检索结果与库内词表），执行器装配时不会去取库模板。
 因此文案以本模块私有常量就地维护，改文案 = 改本文件。
 
-v7 增量（function calling 智能体）：初始消息
+多轮调用增量（function calling 智能体）：初始消息
 `build_websearch_agent_messages` 复用归纳侧的标签清单行格式
-（`V6_TAG_LINE_TEMPLATE`，含 tag_type）与归纳规则/输出契约常量
-（`_V6_SUMMARY_RULE_LINES` / `_OUTPUT_FORMAT_LINES_SUMMARY`）——v7 只换
+（`TAG_LINE_TEMPLATE`，含 tag_type）与归纳规则/输出契约常量
+（`_AGENT_RULE_LINES` / `_OUTPUT_FORMAT_LINES_AGENT`）——多轮调用只换
 「资料从哪来」（模型自主调工具逐轮带回），产出契约与归纳解析同改。
 文案就地维护的思路不变。
 
@@ -34,10 +34,10 @@ from tagplatform.services.tags.library import TagDef
 #: 本模式伪 LLM 分流标志（mock.py 逐字对齐，改动需同改两侧）
 WEBSEARCH_MARKER = "## 联网搜索标签生成"
 
-#: 口径版本（落 generation_task.prompt_version，换算法时区分历史结果）
-#: v5：检索资料节可带「逐项枚举核对」提示行（二跳 refine prompt）+ 检索
-#: 站点限定（include）与二跳检索上线
-WEBSEARCH_PROMPT_VERSION = "websearch-v5"
+#: 固定调用口径版本（落 generation_task.prompt_version，换算法时区分
+#: 历史结果）：检索资料节可带「逐项枚举核对」提示行（二跳 refine
+#: prompt）+ 检索站点限定（include）与二跳检索上线
+WEBSEARCH_FIXED_PROMPT_VERSION = "websearch-fixed"
 
 #: 分类候选行的格式（mock.py 逐字对齐解析）
 SOURCE_LINE_TEMPLATE = "- 候选标签：{tag_id}｜{tag_name}"
@@ -79,13 +79,13 @@ _OUTPUT_FORMAT_LINES_NEWWORD = [
 ]
 
 
-# ---- 归纳产出契约（v7 智能体交稿与引用补救共用）----
+# ---- 归纳产出契约（多轮调用智能体交稿与引用补救共用）----
 
 #: 目录标签清单行的格式（tag_type 写库内原值；mock.py 逐字对齐解析）
-V6_TAG_LINE_TEMPLATE = "- 标签：{tag_id}｜{tag_name}｜{tag_type}｜{description}"
+TAG_LINE_TEMPLATE = "- 标签：{tag_id}｜{tag_name}｜{tag_type}｜{description}"
 
 #: 归纳解析重试提示：描述的输出形状必须与 parse.parse_websearch_summary 同改
-WEBSEARCH_SUMMARY_RETRY_HINT = (
+WEBSEARCH_PARSE_RETRY_HINT = (
     "\n\n上一次输出无法解析：请只输出一个 JSON 对象（以 { 开头、以 } 结尾），"
     '含 "tags" 一个数组键；每行元素是 {"tag_id": "标签清单里的 tag_id", '
     '"tag_name": "标签名称", "reason": "一句话依据，引用 [n]"}。'
@@ -102,7 +102,7 @@ WEBSEARCH_CITATION_RETRY_HINT = (
     "已通过校验的标签不要重复输出。"
 )
 
-_V6_SUMMARY_RULE_LINES = [
+_AGENT_RULE_LINES = [
     "## 归纳规则",
     "a) 只依据检索资料，资料里没有依据时输出空数组，不要凭空编造；",
     "b) 一项事实一条标签，多项时逐条分别输出；",
@@ -117,7 +117,7 @@ _V6_SUMMARY_RULE_LINES = [
     "写进 reason。",
 ]
 
-_OUTPUT_FORMAT_LINES_SUMMARY = [
+_OUTPUT_FORMAT_LINES_AGENT = [
     "## 输出格式",
     "只输出一个 JSON 对象：",
     '{"tags": [{"tag_id": "标签清单里的 tag_id", "tag_name": "标签名称", '
@@ -126,25 +126,25 @@ _OUTPUT_FORMAT_LINES_SUMMARY = [
 ]
 
 
-# ---- v7（智能体 function calling：搜索工具交给模型自主调用）----
+# ---- 多轮调用（智能体 function calling：搜索工具交给模型自主调用）----
 
-#: v7 智能体分支的伪 LLM 分流标志（mock.py 逐字对齐，改动需同改两侧）
-WEBSEARCH_V7_MARKER = "## 联网搜索智能体"
+#: 多轮调用智能体分支的伪 LLM 分流标志（mock.py 逐字对齐，改动需同改两侧）
+WEBSEARCH_AGENT_MARKER = "## 联网搜索智能体"
 
-#: v7 口径版本（落 generation_task.prompt_version）
-WEBSEARCH_V7_PROMPT_VERSION = "websearch-v7"
+#: 多轮调用口径版本（落 generation_task.prompt_version）
+WEBSEARCH_MULTI_TURN_PROMPT_VERSION = "websearch-multi-turn"
 
 #: 工具调用轮次上限（producer 钉常量，prompt 规则同步告知模型）。
 #: 5 → 8（第八轮）：5 轮时「5 家机构各查一届」恰好占满预算，模型直查
 #: 一届无本片后就交稿，没有余量补查相邻届（Lambs 第 41 届柏林银熊、
 #: Avatar 第 67 届威尼斯 3-D 奖因此漏报）。
-MAX_TOOL_ROUNDS_V7 = 8
+MAX_TOOL_ROUNDS = 8
 
 #: 博查搜索的工具定义（OpenAI function calling 形态）。参数面只开
 #: query/max_results：站点限定（include/sites）由 producer 按
 #: settings.search_include_sites 统一补默认（模型不感知部署配置）；
-#: mode 恒 web（AI 双发是 v5 增强层，v7 不保留——何时检索、搜什么
-#: 由模型自主决定）。schema 与 bocha_search.execute 的校验对齐。
+#: mode 恒 web（AI 双发是固定调用增强层，多轮调用不保留——何时检索、
+#: 搜什么由模型自主决定）。schema 与 bocha_search.execute 的校验对齐。
 BOCHA_SEARCH_TOOL_SCHEMA = {
     "type": "function",
     "function": {
@@ -193,7 +193,7 @@ BAIDU_SEARCH_TOOL_SCHEMA = {
     },
 }
 
-#: 维基百科站内搜索的工具定义（v7 多选口径：与博查/百度 schema 并列
+#: 维基百科站内搜索的工具定义（多轮调用多选口径：与博查/百度 schema 并列
 #: 下发）。MediaWiki 免密钥（api.php 匿名访问），参数面只开 query/
 #: max_results；站点限定（sites）无站内语义、被执行层忽略（MediaWiki
 #: 工具侧已处理）。schema 与 mediawiki_search.execute 的校验对齐。
@@ -222,7 +222,7 @@ WIKIPEDIA_SEARCH_TOOL_SCHEMA = {
     },
 }
 
-#: 豆瓣获奖页直查工具定义（v7 增益腿：与搜索供应商 schema 并列下发）。
+#: 豆瓣获奖页直查工具定义（多轮调用增益腿：与搜索供应商 schema 并列下发）。
 #: 参数面只开 award（中文奖项名含届次）——工具按届次直抓豆瓣整页获奖
 #: 枚举，绕开搜索摘要截断。schema 与 douban_awards.execute 的校验对齐。
 DOUBAN_AWARDS_TOOL_SCHEMA = {
@@ -247,14 +247,14 @@ DOUBAN_AWARDS_TOOL_SCHEMA = {
     },
 }
 
-_V7_ROLE_LINES = [
-    WEBSEARCH_V7_MARKER,
+_AGENT_ROLE_LINES = [
+    WEBSEARCH_AGENT_MARKER,
     "你是影视内容标签专家。你可以调用搜索工具核实资料，为指定标签",
     "目录产出标签。只依据检索到的资料产出，不得凭猜测编造，也不得为",
     "凑数硬凑。",
 ]
 
-_V7_TOOL_RULE_LINES = [
+_AGENT_TOOL_RULE_LINES = [
     "## 工具使用规则",
     "a) 需要事实依据时调用工具核实（如本片的获奖情况、来源渠道、",
     "主创名单等）；资料里没有依据的标签不要产出；",
@@ -264,7 +264,7 @@ _V7_TOOL_RULE_LINES = [
     "整页名单要通读后逐项核对——凡属本片的条目（含费比西、青年电影、",
     "电影未来等冷门类别）都逐项产出，不要只挑最显眼的一项；",
     "c) 检索词贴合要核实的方向（如「片名+奖项名+获奖名单」），一次一"
-    f"个方向，最多 {MAX_TOOL_ROUNDS_V7} 轮；",
+    f"个方向，最多 {MAX_TOOL_ROUNDS} 轮；",
     "d) 命中获奖名单/枚举页但摘要被截断、看不到具体获奖项时，不要凭"
     "截断摘要交稿或漏报——用 douban_awards 按届次直查，或换「片名+具体"
     "奖项名（如最佳配乐、最佳化妆）」定向再查一轮，确认后再逐项产出；",
@@ -313,10 +313,10 @@ _V7_TOOL_RULE_LINES = [
 ]
 
 #: 交稿轮解析失败的重试提示：输出契约与归纳交稿相同，复用
-#: WEBSEARCH_SUMMARY_RETRY_HINT（以独立 user 消息追加）。
+#: WEBSEARCH_PARSE_RETRY_HINT（以独立 user 消息追加）。
 
 #: 轮次到上限仍想调工具时的强制交稿提示（producer 回填）
-WEBSEARCH_V7_FORCE_FINALIZE_HINT = (
+WEBSEARCH_FORCE_FINALIZE_HINT = (
     "已达到工具调用轮次上限：不要再调用任何工具，现在直接按输出格式"
     "交稿（资料里没有依据就输出空数组）。"
 )
@@ -324,8 +324,8 @@ WEBSEARCH_V7_FORCE_FINALIZE_HINT = (
 #: 交稿轮仍返回工具调用后的专用重试提示：交稿阶段工具已在请求层剥离
 #: （strip_tools），模型物理上无法再调用工具——把这一点讲明并强调直接
 #: 输出交稿 JSON（含形状契约），区别于普通解析失败的
-#: WEBSEARCH_SUMMARY_RETRY_HINT
-WEBSEARCH_V7_NO_TOOLS_RETRY_HINT = (
+#: WEBSEARCH_PARSE_RETRY_HINT
+WEBSEARCH_NO_TOOLS_RETRY_HINT = (
     "\n\n上一次交稿时你仍在请求调用工具，但交稿阶段工具已禁用，请求不会"
     "被执行。现在直接按输出格式交稿：只输出一个 JSON 对象（以 { 开头、"
     '以 } 结尾），含 "tags" 一个数组键（资料里没有依据就输出空数组）；'
@@ -342,34 +342,34 @@ def build_websearch_agent_messages(
     description: str,
     tags: Sequence[TagDef],
 ) -> list[dict]:
-    """v7 智能体初始消息（单条 user）：目录与标签清单 + 工具规则 + 交稿契约。
+    """多轮调用智能体初始消息（单条 user）：目录与标签清单 + 工具规则 + 交稿契约。
 
     检索资料不在初始消息里——由模型自主调工具逐轮带回（`role=tool`
     消息回填，producer 侧循环）。标签清单沿用归纳侧行格式
-    （`_v6_tag_line`，mock 分流逐字对齐）；产出规则与交稿契约复用归纳
-    常量（`_V6_SUMMARY_RULE_LINES` / `_OUTPUT_FORMAT_LINES_SUMMARY`）。
+    （`_tag_line`，mock 分流逐字对齐）；产出规则与交稿契约复用归纳
+    常量（`_AGENT_RULE_LINES` / `_OUTPUT_FORMAT_LINES_AGENT`）。
     产出契约与 parse.parse_websearch_summary 同改。
     """
-    lines = list(_V7_ROLE_LINES)
+    lines = list(_AGENT_ROLE_LINES)
     lines += ["", "## 影片", f"《{title}》", ""]
     lines += ["## 目标目录", f"{dir_name}"]
     if description:
         lines += ["", f"目录说明：{description}"]
     lines.append("")
     lines.append("## 目录标签清单")
-    lines += [_v6_tag_line(tag) for tag in tags]
+    lines += [_tag_line(tag) for tag in tags]
     lines.append("")
-    lines += _V7_TOOL_RULE_LINES
+    lines += _AGENT_TOOL_RULE_LINES
     lines.append("")
-    lines += _V6_SUMMARY_RULE_LINES
+    lines += _AGENT_RULE_LINES
     lines.append("")
-    lines += _OUTPUT_FORMAT_LINES_SUMMARY
+    lines += _OUTPUT_FORMAT_LINES_AGENT
     return [{"role": "user", "content": "\n".join(lines)}]
 
 
-def _v6_tag_line(tag: TagDef) -> str:
+def _tag_line(tag: TagDef) -> str:
     """一条目录标签清单行（tag_type 写库内原值，mock 逐字对齐解析）。"""
-    return V6_TAG_LINE_TEMPLATE.format(
+    return TAG_LINE_TEMPLATE.format(
         tag_id=tag.tag_id, tag_name=tag.tag_name,
         tag_type=tag.tag_type, description=tag.description)
 
@@ -469,19 +469,19 @@ def build_websearch_newword_prompt(
 
 __all__ = [
     "SOURCE_LINE_TEMPLATE",
-    "V6_TAG_LINE_TEMPLATE",
+    "TAG_LINE_TEMPLATE",
     "WEBSEARCH_MARKER",
-    "WEBSEARCH_V7_MARKER",
-    "WEBSEARCH_PROMPT_VERSION",
-    "WEBSEARCH_V7_PROMPT_VERSION",
-    "MAX_TOOL_ROUNDS_V7",
+    "WEBSEARCH_AGENT_MARKER",
+    "WEBSEARCH_FIXED_PROMPT_VERSION",
+    "WEBSEARCH_MULTI_TURN_PROMPT_VERSION",
+    "MAX_TOOL_ROUNDS",
     "BOCHA_SEARCH_TOOL_SCHEMA",
     "BAIDU_SEARCH_TOOL_SCHEMA",
     "DOUBAN_AWARDS_TOOL_SCHEMA",
     "WEBSEARCH_RETRY_HINT",
-    "WEBSEARCH_SUMMARY_RETRY_HINT",
+    "WEBSEARCH_PARSE_RETRY_HINT",
     "WEBSEARCH_CITATION_RETRY_HINT",
-    "WEBSEARCH_V7_FORCE_FINALIZE_HINT",
+    "WEBSEARCH_FORCE_FINALIZE_HINT",
     "build_websearch_classify_prompt",
     "build_websearch_newword_prompt",
     "build_websearch_agent_messages",

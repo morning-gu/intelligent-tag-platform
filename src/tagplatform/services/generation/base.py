@@ -72,8 +72,8 @@ class GenerationPolicy:
     catalog_hits_consume_quota: bool = True
     max_tags_per_dir: int = 0
     # ---- 联网搜索策略：多轮调用（缺省）| 固定调用（评测对照臂）----
-    # fixed：系统按固定检索词调用单工具（原 v5 路径）；multi_turn：
-    # function calling 智能体（原 v7，搜索工具交给模型自主调用）。
+    # fixed：系统按固定检索词调用单工具；multi_turn：
+    # function calling 智能体（搜索工具交给模型自主调用）。
     # search_tools None = 未指定（按策略取默认集），显式列表才进入
     # 多工具语义；词表与组合校验在
     # websearch.strategy.validate_websearch_policy
@@ -115,8 +115,8 @@ class ProducedTag:
       `tag_define.aliases`，本期先随行保存，供入库预览用。
     - `level` 在开放模式等于最终挂载范围。
     - `tag_type`：产出标签的值类型（`val_fixed` 固定值 | `val_generalized`
-      泛化值）——v6 新流程的产出契约为 None 缺省（v5 产出不带此字段），
-      随 results.json 行落盘留痕。
+      泛化值）——多轮调用产出行随行写值类型，None 缺省（固定调用产出
+      行不带此字段），随 results.json 行落盘留痕。
     """
 
     origin: str  # "catalog" | "generated"
@@ -149,8 +149,8 @@ class ProducedTag:
     # open 产出不填（置信度只对 closed 计算）。向后兼容：默认 None。
     applicability_reason: str | None = None
     candidate_sources: list[CandidateSource] = field(default_factory=list)
-    # ---- v6 增量（联网标签新流程）：产出标签的值类型 ----
-    # None = 未标注（v5 产出行与旧任务行缺省；区别于空串）。
+    # ---- 联网标签多轮调用流程：产出标签的值类型 ----
+    # None = 未标注（固定调用产出行与旧任务行缺省；区别于空串）。
     tag_type: str | None = None
     # ---- 审核详情投影（Task 2）：评审读数与判定随标签正典保存 ----
     # None 表示该维度未产出；dict 与 bool 保持 producer 原始读数，

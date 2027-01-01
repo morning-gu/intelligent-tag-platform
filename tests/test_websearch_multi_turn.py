@@ -1,19 +1,19 @@
-"""联网搜索 v7（function calling 智能体）的 prompt 组装、mock 分支与
+"""联网搜索多轮调用（function calling 智能体）的 prompt 组装、mock 分支与
 producer 主流程测试。
 
-v7 契约：
+多轮调用契约：
 
 - build_websearch_agent_messages：单条 user 消息，首行 `## 联网搜索智能体`；
-  含目录标签清单（V6_TAG_LINE_TEMPLATE 行格式）与工具规则，**不含检索
+  含目录标签清单（TAG_LINE_TEMPLATE 行格式）与工具规则，**不含检索
   资料节**（资料由模型自主调工具逐轮带回）；
-- MockLLM v7 分支：无 role=tool 消息 → 返回 tool_calls（bocha_search，
+- MockLLM 多轮调用分支：无 role=tool 消息 → 返回 tool_calls（bocha_search，
   query=《片名》+目录名+获奖名单，raw 信封 finish_reason="tool_calls"）；
   有 role=tool 消息 → 按首条 user 的标签清单行确定性交稿（第一个标签必
   产出、理由引 [1]，泛化值写「第N届模拟{标签名}奖」）；
-- WebSearchProducer v7 主流程：agent 循环（assistant tool_calls 回填 →
+- WebSearchProducer 多轮调用主流程：agent 循环（assistant tool_calls 回填 →
   本地执行工具 → role=tool 回填，编号目录内全局递增跨轮续号）→ 交稿
   `parse_websearch_summary` → 解析失败带纠正提示重试一次 → 轮次达
-  MAX_TOOL_ROUNDS_V7 强制交稿；审计记 tool_rounds/queries/hits。
+  MAX_TOOL_ROUNDS 强制交稿；审计记 tool_rounds/queries/hits。
 
 零网络红线：mock 模型 + 注入桩 transport，真实 httpx 不出网。
 """
@@ -32,12 +32,12 @@ from tagplatform.services.generation.websearch.prompts import (
     BOCHA_SEARCH_TOOL_SCHEMA,
     BAIDU_SEARCH_TOOL_SCHEMA,
     DOUBAN_AWARDS_TOOL_SCHEMA,
-    MAX_TOOL_ROUNDS_V7,
+    MAX_TOOL_ROUNDS,
     WIKIPEDIA_SEARCH_TOOL_SCHEMA,
-    WEBSEARCH_SUMMARY_RETRY_HINT,
-    WEBSEARCH_V7_FORCE_FINALIZE_HINT,
-    WEBSEARCH_V7_MARKER,
-    WEBSEARCH_V7_NO_TOOLS_RETRY_HINT,
+    WEBSEARCH_PARSE_RETRY_HINT,
+    WEBSEARCH_FORCE_FINALIZE_HINT,
+    WEBSEARCH_AGENT_MARKER,
+    WEBSEARCH_NO_TOOLS_RETRY_HINT,
     build_websearch_agent_messages,
 )
 from tagplatform.services.generation.websearch.producer import (
@@ -52,7 +52,7 @@ from tagplatform.services.generation.websearch.targets import (
 )
 from tagplatform.services.tags.library import TagDef, try_load_library
 from tagplatform.settings import Settings
-from tests.test_generation_websearch import (
+from tests.test_websearch_fixed import (
     _AWARD_DESC,
     _SOURCE_DESC,
     _page,
@@ -62,7 +62,7 @@ from tests.test_generation_websearch import (
 # ---- prompt 组装 ----
 
 
-def _v7_tags() -> tuple[TagDef, ...]:
+def _agent_tags() -> tuple[TagDef, ...]:
     return (
         TagDef(tag_id="g1", dir_id="dir_award", tag_name="金鸡奖",
                tag_type="val_generalized",
@@ -73,18 +73,18 @@ def _v7_tags() -> tuple[TagDef, ...]:
 
 
 def test_agent_messages_shape():
-    """初始消息：单条 user；首行是 v7 标志节；标签清单按 v6 行格式；含
+    """初始消息：单条 user；首行是多轮调用标志节；标签清单按 TAG_LINE_TEMPLATE 行格式；含
     工具规则与轮次上限；**没有检索资料节**（资料由工具轮带回）。"""
     messages = build_websearch_agent_messages(
         "示例电影", dir_name="获奖情况/荣誉", description=_AWARD_DESC,
-        tags=_v7_tags())
+        tags=_agent_tags())
     assert len(messages) == 1 and messages[0]["role"] == "user"
     text = messages[0]["content"]
-    assert text.splitlines()[0] == WEBSEARCH_V7_MARKER
+    assert text.splitlines()[0] == WEBSEARCH_AGENT_MARKER
     assert "## 目标目录\n获奖情况/荣誉" in text
     assert "- 标签：g1｜金鸡奖｜val_generalized｜影片获得的金鸡奖各奖项全称" in text
     assert "## 工具使用规则" in text
-    assert str(MAX_TOOL_ROUNDS_V7) in text
+    assert str(MAX_TOOL_ROUNDS) in text
     assert "摘要被截断" in text and "定向再查" in text  # 枚举页截断指引（2026-12-23）
     assert "## 联网检索资料" not in text
 
@@ -111,7 +111,7 @@ def test_douban_awards_schema_shape():
     assert "max_results" not in fn["parameters"]["properties"]
     # 工具规则引导模型优先用豆瓣腿（2026-12-24）
     messages = build_websearch_agent_messages(
-        "示例电影", dir_name="获奖情况/荣誉", description="", tags=_v7_tags())
+        "示例电影", dir_name="获奖情况/荣誉", description="", tags=_agent_tags())
     assert "douban_awards" in messages[0]["content"]
 
 
@@ -119,10 +119,10 @@ def test_douban_awards_schema_shape():
 
 
 def test_mock_first_round_returns_tool_calls():
-    """v7 首轮（无 role=tool 消息）：返回 bocha_search 调用，raw 信封
+    """多轮调用首轮（无 role=tool 消息）：返回 bocha_search 调用，raw 信封
     finish_reason="tool_calls"、message 带 tool_calls、content 空串。"""
     messages = build_websearch_agent_messages(
-        "示例电影", dir_name="获奖情况/荣誉", description="", tags=_v7_tags())
+        "示例电影", dir_name="获奖情况/荣誉", description="", tags=_agent_tags())
     resp = MOCK_LLM.complete(messages, "run-x")
     assert resp.content == ""
     assert resp.tool_calls == [{
@@ -141,10 +141,10 @@ def test_mock_first_round_returns_tool_calls():
 
 
 def test_mock_finalize_after_tool_round():
-    """v7 检索轮（有 role=tool 消息）：按标签清单行交稿——第一个标签必
+    """多轮调用检索轮（有 role=tool 消息）：按标签清单行交稿——第一个标签必
     产出且理由引 [1]；无资料行（工具回执无命中）时空产出。"""
     messages = build_websearch_agent_messages(
-        "示例电影", dir_name="获奖情况/荣誉", description="", tags=_v7_tags())
+        "示例电影", dir_name="获奖情况/荣誉", description="", tags=_agent_tags())
     messages.append({"role": "assistant", "content": "", "tool_calls": [
         {"id": "mock-tool-1", "type": "function", "function": {
             "name": "bocha_search", "arguments": "{}"}}]})
@@ -164,8 +164,8 @@ def test_mock_finalize_after_tool_round():
 # ---- producer 主流程（零网络：桩 transport + mock） ----
 
 
-def _seed_library_v7() -> None:
-    """v7 测试库：dir_award 两个泛化值标签 + dir_source 固定值标签。"""
+def _seed_agent_library() -> None:
+    """多轮调用测试库：dir_award 两个泛化值标签 + dir_source 固定值标签。"""
     _seed_library(extra_tags=[
         {"tag_id": "tag_horse", "dir_id": "dir_award", "tag_name": "金马奖",
          "tag_type": "val_generalized",
@@ -180,14 +180,14 @@ def _seed_library_v7() -> None:
 
 def _spec(content, policy=None):
     return GenerationSpec(
-        task_id="t-ws-v7", asset_id=content.asset.asset_id,
+        task_id="t-ws-multi-turn", asset_id=content.asset.asset_id,
         content=content,
         policy=policy or GenerationPolicy(websearch_strategy="multi_turn"),
-        prompt_text="", run_id="ws-v7", library=try_load_library())
+        prompt_text="", run_id="ws-multi-turn", library=try_load_library())
 
 
 class _AgentLLM:
-    """直调 MockLLM 的 v7 智能体替身（zero_network=False 触发检索路径），
+    """直调 MockLLM 的多轮调用智能体替身（zero_network=False 触发检索路径），
     记录每次收到的完整消息序列（断言回填形状）。"""
 
     model = "mock-1"
@@ -215,7 +215,7 @@ def _routing_transport(pages=(), references=(), calls=None):
     return transport
 
 
-def _produce_v7(content, transport, llm, policy=None, *, audit=None,
+def _produce_agent(content, transport, llm, policy=None, *, audit=None,
                 settings=None):
     producer = WebSearchProducer(
         search_transport=transport,
@@ -227,27 +227,27 @@ def _produce_v7(content, transport, llm, policy=None, *, audit=None,
 
 
 def test_multi_turn_version_and_audit_meta(content_fixture):
-    assert prompt_version_for(GenerationPolicy()) == "websearch-v7"
-    _seed_library_v7()
+    assert prompt_version_for(GenerationPolicy()) == "websearch-multi-turn"
+    _seed_agent_library()
     calls: list[dict] = []
     pages = [_page("示例电影", "《示例电影》获第58届金马奖最佳影片。")]
     audit, llm = {}, _AgentLLM()
-    out = _produce_v7(content_fixture, _routing_transport(pages, calls=calls),
+    out = _produce_agent(content_fixture, _routing_transport(pages, calls=calls),
                       llm, audit=audit)
     assert audit["strategy"] == "multi_turn"
     assert audit["tools"] == ["bocha", "douban"]
-    assert audit["prompt_version"] == "websearch-v7"
+    assert audit["prompt_version"] == "websearch-multi-turn"
     assert out
 
 
-def test_v7_tool_loop_executes_and_backfills(content_fixture):
+def test_multi_turn_tool_loop_executes_and_backfills(content_fixture):
     """主流程：首轮 mock 发 bocha_search → producer 执行工具（桩命中）→
     role=tool 回填资料行 → 检索轮交稿。审计记 tool_rounds/queries/hits。"""
-    _seed_library_v7()
+    _seed_agent_library()
     calls: list[dict] = []
     pages = [_page("示例电影", "《示例电影》获第58届金马奖最佳影片。")]
     audit, llm = {}, _AgentLLM()
-    out = _produce_v7(content_fixture, _routing_transport(pages, calls=calls),
+    out = _produce_agent(content_fixture, _routing_transport(pages, calls=calls),
                       llm, audit=audit)
 
     # 每目录一次 bocha 检索（mock 首轮调用）
@@ -286,10 +286,10 @@ def test_v7_tool_loop_executes_and_backfills(content_fixture):
     assert all(t.tag_type in ("val_fixed", "val_generalized") for t in out)
 
 
-def test_v7_baidu_tool_executable(content_fixture):
+def test_multi_turn_baidu_tool_executable(content_fixture):
     """供应商二选一：policy.search_tools=["baidu"] 时模型调
     baidu_search 走百度腿（references 形状归一）。"""
-    _seed_library_v7()
+    _seed_agent_library()
 
     class _BaiduFirstLLM(_AgentLLM):
         def complete(self, messages, run_id, json_mode=True):
@@ -309,7 +309,7 @@ def test_v7_baidu_tool_executable(content_fixture):
     references = [{"title": "金球奖记录", "url": "https://b.test/x",
                    "content": "第80届金球奖最佳剧情片"}]
     audit, llm = {}, _BaiduFirstLLM()
-    out = _produce_v7(content_fixture,
+    out = _produce_agent(content_fixture,
                       _routing_transport(references=references, calls=calls),
                       llm, policy=GenerationPolicy(dir_ids=["dir_award"],
                                                    search_tools=["baidu"]),
@@ -324,11 +324,11 @@ def test_v7_baidu_tool_executable(content_fixture):
     assert out
 
 
-def test_v7_multi_provider_tool_loop(content_fixture):
+def test_multi_turn_multi_provider_tool_loop(content_fixture):
     """多选口径端到端：policy.search_tools 列表逐家下发，模型可调
     列表里任意一家的工具（本用例调 wikipedia_search 走维基腿）；
     未勾 douban → 工具表无 douban_awards；audit 留痕 tools 列表。"""
-    _seed_library_v7()
+    _seed_agent_library()
 
     class _WikiFirstLLM(_AgentLLM):
         def complete(self, messages, run_id, json_mode=True):
@@ -356,7 +356,7 @@ def test_v7_multi_provider_tool_loop(content_fixture):
 
     calls: list[dict] = []
     audit, llm = {}, _WikiFirstLLM()
-    out = _produce_v7(
+    out = _produce_agent(
         content_fixture, wiki_transport, llm,
         policy=GenerationPolicy(dir_ids=["dir_award"],
                                 search_tools=["bocha", "wikipedia"]),
@@ -375,9 +375,9 @@ def test_v7_multi_provider_tool_loop(content_fixture):
     assert out
 
 
-def test_v7_force_finalize_at_round_cap(content_fixture):
-    """轮次上限：连续工具调用到 MAX_TOOL_ROUNDS_V7 轮后强制交稿。"""
-    _seed_library_v7()
+def test_multi_turn_force_finalize_at_round_cap(content_fixture):
+    """轮次上限：连续工具调用到 MAX_TOOL_ROUNDS 轮后强制交稿。"""
+    _seed_agent_library()
 
     class _AlwaysToolLLM(_AgentLLM):
         def complete(self, messages, run_id, json_mode=True):
@@ -397,22 +397,22 @@ def test_v7_force_finalize_at_round_cap(content_fixture):
     calls: list[dict] = []
     pages = [_page("示例电影", "《示例电影》获第58届金马奖最佳影片。")]
     audit, llm = {}, _AlwaysToolLLM()
-    out = _produce_v7(content_fixture,
+    out = _produce_agent(content_fixture,
                       _routing_transport(pages, calls=calls), llm,
                       policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
     award = audit["directories"][0]
-    assert award["tool_round_count"] == MAX_TOOL_ROUNDS_V7
+    assert award["tool_round_count"] == MAX_TOOL_ROUNDS
     assert award["forced_finalize"] is True
     # 强制交稿提示以独立 user 消息追加（消息尾）
-    assert llm.turns[-1][-1]["content"] == WEBSEARCH_V7_FORCE_FINALIZE_HINT
+    assert llm.turns[-1][-1]["content"] == WEBSEARCH_FORCE_FINALIZE_HINT
     assert llm.turns[-1][-1]["role"] == "user"
     assert out  # 桩有命中 → mock 交稿产出
 
 
-def test_v7_parse_retry_with_hint(content_fixture):
+def test_multi_turn_parse_retry_with_hint(content_fixture):
     """交稿解析失败 → 带纠正提示（独立 user 消息）重试一次。"""
-    _seed_library_v7()
+    _seed_agent_library()
 
     class _BadFinalLLM(_AgentLLM):
         def __init__(self):
@@ -434,7 +434,7 @@ def test_v7_parse_retry_with_hint(content_fixture):
     calls: list[dict] = []
     pages = [_page("示例电影", "《示例电影》获第58届金马奖最佳影片。")]
     audit, llm = {}, _BadFinalLLM()
-    out = _produce_v7(content_fixture,
+    out = _produce_agent(content_fixture,
                       _routing_transport(pages, calls=calls), llm,
                       policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
@@ -443,15 +443,15 @@ def test_v7_parse_retry_with_hint(content_fixture):
     # 重试消息尾 = 纠正提示
     retry_turn = llm.turns[-1]
     assert retry_turn[-1]["role"] == "user"
-    assert retry_turn[-1]["content"] == WEBSEARCH_SUMMARY_RETRY_HINT
+    assert retry_turn[-1]["content"] == WEBSEARCH_PARSE_RETRY_HINT
     assert out  # 重试走 mock 交稿 → 有产出
 
 
-def test_v7_citation_retry_recovers_dropped_row(content_fixture):
+def test_multi_turn_citation_retry_recovers_dropped_row(content_fixture):
     """引用补救：交稿格式合法但有「未引用有效资料」被过滤的行 → 追加
     针对性提示重交一次，补写 [n] 的新行并入产出（首轮 kept 沿用去重
     状态），审计记 citation_retried/citation_retry_recovered。"""
-    _seed_library_v7()
+    _seed_agent_library()
 
     class _NoCiteFinalLLM(_AgentLLM):
         def __init__(self):
@@ -481,7 +481,7 @@ def test_v7_citation_retry_recovers_dropped_row(content_fixture):
     calls: list[dict] = []
     pages = [_page("示例电影", "改编自同名小说。")]
     audit, llm = {}, _NoCiteFinalLLM()
-    out = _produce_v7(content_fixture,
+    out = _produce_agent(content_fixture,
                       _routing_transport(pages, calls=calls), llm,
                       policy=GenerationPolicy(dir_ids=["dir_source"]),
                       audit=audit)
@@ -499,10 +499,10 @@ def test_v7_citation_retry_recovers_dropped_row(content_fixture):
     assert causes.count("未引用有效资料") == 1
 
 
-def test_v7_citation_retry_not_triggered_without_citation_drops(
+def test_multi_turn_citation_retry_not_triggered_without_citation_drops(
         content_fixture):
     """交稿全部行通过校验（无 CAUSE_CITATION）→ 不触发引用补救。"""
-    _seed_library_v7()
+    _seed_agent_library()
 
     class _CountingLLM(_AgentLLM):
         def __init__(self):
@@ -517,7 +517,7 @@ def test_v7_citation_retry_not_triggered_without_citation_drops(
     calls: list[dict] = []
     pages = [_page("示例电影", "《示例电影》获第58届金马奖最佳影片。")]
     audit, llm = {}, _CountingLLM()
-    _produce_v7(content_fixture,
+    _produce_agent(content_fixture,
                 _routing_transport(pages, calls=calls), llm,
                 policy=GenerationPolicy(dir_ids=["dir_award"]),
                 audit=audit)
@@ -525,10 +525,10 @@ def test_v7_citation_retry_not_triggered_without_citation_drops(
     assert llm.final_count == 1  # 只有首次交稿，无补救调用
 
 
-def test_v7_parse_failure_skips_directory(content_fixture):
+def test_multi_turn_parse_failure_skips_directory(content_fixture):
     """两次交稿都解析失败 → LLMParseError 由 per_dir 兜底降级为该目录零
     产出（dir_error 留痕），不牵连其他目录。"""
-    _seed_library_v7()
+    _seed_agent_library()
 
     class _AlwaysBadFinalLLM(_AgentLLM):
         def complete(self, messages, run_id, json_mode=True):
@@ -542,18 +542,18 @@ def test_v7_parse_failure_skips_directory(content_fixture):
     calls: list[dict] = []
     pages = [_page("示例电影", "《示例电影》获第58届金马奖最佳影片。")]
     audit, llm = {}, _AlwaysBadFinalLLM()
-    out = _produce_v7(content_fixture,
+    out = _produce_agent(content_fixture,
                       _routing_transport(pages, calls=calls), llm,
                       audit=audit)
     assert audit["directories"][0]["dir_error"].startswith(
-        "联网搜索 v7 交稿重试后仍解析失败")
+        "联网搜索多轮调用交稿重试后仍解析失败")
     assert audit["directories"][1]["dir_error"] == ""
     assert out and all(t.dir_id == "dir_source" for t in out)
 
 
-def test_v7_zero_network_skips_before_any_llm_call(content_fixture):
+def test_multi_turn_zero_network_skips_before_any_llm_call(content_fixture):
     """零网络客户端：目录在循环之前就跳过（不调模型、不发检索）。"""
-    _seed_library_v7()
+    _seed_agent_library()
 
     class _ZeroNetLLM:
         model = "mock-1"
@@ -566,21 +566,21 @@ def test_v7_zero_network_skips_before_any_llm_call(content_fixture):
 
     calls: list[dict] = []
     audit, llm = {}, _ZeroNetLLM()
-    out = _produce_v7(content_fixture, _routing_transport(calls=calls), llm,
+    out = _produce_agent(content_fixture, _routing_transport(calls=calls), llm,
                       audit=audit)
     assert out == [] and calls == [] and llm.turns == []
     assert all(d["skipped_reason"] == "零网络客户端跳过检索"
                for d in audit["directories"])
 
 
-def test_v7_no_tools_configured_skips(content_fixture):
+def test_multi_turn_no_tools_configured_skips(content_fixture):
     """选中供应商 key 缺失 → 无可用工具，目录跳过（skipped_reason 带
     供应商口径留痕；不静默回退另一家——即使另一家 key 在也不注册）。
     豆瓣腿随开关关闭（该测试只验证搜索供应商口径）。"""
-    _seed_library_v7()
+    _seed_agent_library()
     calls: list[dict] = []
     audit: dict = {}
-    out = _produce_v7(content_fixture, _routing_transport(calls=calls),
+    out = _produce_agent(content_fixture, _routing_transport(calls=calls),
                       _AgentLLM(), audit=audit,
                       settings=Settings(bocha_search_api_key="",
                                         baidu_search_api_key="",
@@ -593,7 +593,7 @@ def test_v7_no_tools_configured_skips(content_fixture):
 
     # 选中 baidu 但 baidu key 缺失（bocha key 在）→ 同样跳过，不回退 bocha
     calls, audit, llm = [], {}, _AgentLLM()
-    out = _produce_v7(content_fixture, _routing_transport(calls=calls), llm,
+    out = _produce_agent(content_fixture, _routing_transport(calls=calls), llm,
                       policy=GenerationPolicy(dir_ids=["dir_award"],
                                               search_tools=["baidu"]),
                       audit=audit,
@@ -608,22 +608,22 @@ def test_v7_no_tools_configured_skips(content_fixture):
     assert "baidu" in audit["directories"][0]["skipped_reason"]
 
 
-def test_v7_dir_without_tags_skipped(content_fixture):
+def test_multi_turn_dir_without_tags_skipped(content_fixture):
     """目录无标签：直接跳过（不调模型、不发检索）。"""
     _seed_library(award=True, source=False)  # dir_award online 且无标签
     calls: list[dict] = []
     audit, llm = {}, _AgentLLM()
-    out = _produce_v7(content_fixture, _routing_transport(calls=calls), llm,
+    out = _produce_agent(content_fixture, _routing_transport(calls=calls), llm,
                       audit=audit)
     assert out == [] and calls == [] and llm.turns == []
     assert audit["directories"][0]["skipped_reason"] == "目录下没有标签"
 
 
-def test_v7_each_tag_evidence_is_only_its_cited_hits(content_fixture):
-    _seed_library_v7()
+def test_multi_turn_each_tag_evidence_is_only_its_cited_hits(content_fixture):
+    _seed_agent_library()
     pages = [_page("示例电影", "获奖资料", "https://example.test/a"),
              _page("示例电影", "来源资料", "https://example.test/b")]
-    out = _produce_v7(content_fixture, _routing_transport(pages, calls=[]),
+    out = _produce_agent(content_fixture, _routing_transport(pages, calls=[]),
                       _AgentLLM(), audit={})
     assert out
     for tag in out:
@@ -632,8 +632,8 @@ def test_v7_each_tag_evidence_is_only_its_cited_hits(content_fixture):
         assert urls == [pages[i - 1]["url"] for i in sorted(cited)]
 
 
-def test_v7_dropped_tags_recorded_in_audit(content_fixture):
-    _seed_library_v7()
+def test_multi_turn_dropped_tags_recorded_in_audit(content_fixture):
+    _seed_agent_library()
 
     class _UncitedFinalizeLLM(_AgentLLM):
         def complete(self, messages, run_id, json_mode=True):
@@ -646,7 +646,7 @@ def test_v7_dropped_tags_recorded_in_audit(content_fixture):
 
     audit: dict = {}
     pages = [_page("示例电影", "《示例电影》获奖记录。")]
-    out = _produce_v7(content_fixture, _routing_transport(pages, calls=[]),
+    out = _produce_agent(content_fixture, _routing_transport(pages, calls=[]),
                       _UncitedFinalizeLLM(), audit=audit)
     assert out == []
     award = audit["directories"][0]
@@ -655,11 +655,11 @@ def test_v7_dropped_tags_recorded_in_audit(content_fixture):
     assert award["citation_retried"] is True
 
 
-def test_v7_policy_dir_ids_limits_targets(content_fixture):
-    _seed_library_v7()
+def test_multi_turn_policy_dir_ids_limits_targets(content_fixture):
+    _seed_agent_library()
     audit = {}
     pages = [_page("示例电影", "《示例电影》翻拍自既有剧本。")]
-    out = _produce_v7(content_fixture, _routing_transport(pages, calls=[]),
+    out = _produce_agent(content_fixture, _routing_transport(pages, calls=[]),
                       _AgentLLM(), GenerationPolicy(dir_ids=["dir_content"]),
                       audit=audit)
     assert [d["dir_id"] for d in audit["directories"]] == ["dir_source"]
@@ -667,9 +667,9 @@ def test_v7_policy_dir_ids_limits_targets(content_fixture):
     assert out and all(t.dir_id == "dir_source" for t in out)
 
 
-def test_v7_cross_round_hit_numbering(content_fixture):
+def test_multi_turn_cross_round_hit_numbering(content_fixture):
     """跨轮续号：第二轮新命中的资料行编号接续第一轮（全局递增）。"""
-    _seed_library_v7()
+    _seed_agent_library()
 
     class _TwoRoundLLM(_AgentLLM):
         def complete(self, messages, run_id, json_mode=True):
@@ -697,7 +697,7 @@ def test_v7_cross_round_hit_numbering(content_fixture):
             "value": [page]}}})
 
     audit, llm = {}, _TwoRoundLLM()
-    out = _produce_v7(content_fixture, routing, llm,
+    out = _produce_agent(content_fixture, routing, llm,
                       policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
     # 第二轮回填的 role=tool 消息：新命中编号 [2]（接续第一轮的 [1]）
@@ -711,10 +711,10 @@ def test_v7_cross_round_hit_numbering(content_fixture):
     assert out
 
 
-def test_v7_dedup_across_rounds(content_fixture):
+def test_multi_turn_dedup_across_rounds(content_fixture):
     """同 url 命中跨轮去重：第二轮（同工具、不同查询词）重复命中不重复
-    进资料池（v7 只注册单供应商工具，跨轮去重以同工具为前提）。"""
-    _seed_library_v7()
+    进资料池（多轮调用只注册单供应商工具，跨轮去重以同工具为前提）。"""
+    _seed_agent_library()
 
     class _RepeatQueryLLM(_AgentLLM):
         def complete(self, messages, run_id, json_mode=True):
@@ -746,7 +746,7 @@ def test_v7_dedup_across_rounds(content_fixture):
                             url="https://e.test/only")]}}})
 
     audit, llm = {}, _RepeatQueryLLM()
-    out = _produce_v7(content_fixture, routing, llm,
+    out = _produce_agent(content_fixture, routing, llm,
                       policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
     award = audit["directories"][0]
@@ -756,10 +756,10 @@ def test_v7_dedup_across_rounds(content_fixture):
     assert out
 
 
-def test_v7_tool_error_feedback_not_fatal(content_fixture):
+def test_multi_turn_tool_error_feedback_not_fatal(content_fixture):
     """工具执行失败（如 query 为空）：错误回执进 role=tool，模型可继续/
     交稿——目录不因单次工具失败而失败。"""
-    _seed_library_v7()
+    _seed_agent_library()
 
     class _BadArgsLLM(_AgentLLM):
         def complete(self, messages, run_id, json_mode=True):
@@ -784,7 +784,7 @@ def test_v7_tool_error_feedback_not_fatal(content_fixture):
             "value": pages}}})
 
     audit, llm = {}, _BadArgsLLM()
-    out = _produce_v7(content_fixture, routing, llm,
+    out = _produce_agent(content_fixture, routing, llm,
                       policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
     # 错误回执进 role=tool（无网络请求发出）
@@ -796,9 +796,9 @@ def test_v7_tool_error_feedback_not_fatal(content_fixture):
     assert out == []
 
 
-def test_v7_unknown_tool_feedback(content_fixture):
+def test_multi_turn_unknown_tool_feedback(content_fixture):
     """模型调未注册的工具名 → 回执列出可用工具；不抛异常。"""
-    _seed_library_v7()
+    _seed_agent_library()
 
     class _UnknownToolLLM(_AgentLLM):
         def complete(self, messages, run_id, json_mode=True):
@@ -816,7 +816,7 @@ def test_v7_unknown_tool_feedback(content_fixture):
 
     calls: list[dict] = []
     audit, llm = {}, _UnknownToolLLM()
-    out = _produce_v7(content_fixture, _routing_transport(calls=calls), llm,
+    out = _produce_agent(content_fixture, _routing_transport(calls=calls), llm,
                       policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
     assert calls == []
@@ -827,7 +827,7 @@ def test_v7_unknown_tool_feedback(content_fixture):
     assert out == []
 
 
-def test_v7_client_swaps_to_function_calling_client():
+def test_multi_turn_client_swaps_to_function_calling_client():
     """多轮调用换装：镜像主 LLM 参数 + 有效工具集的工具 schema +
     tool_choice="auto" + 不设 max_tokens + inflight_sem 继承（llm 须为
     真实 OpenAIClient——生产链 produce 收到的恒是 make_llm_client 产物，
@@ -867,7 +867,7 @@ def test_v7_client_swaps_to_function_calling_client():
                  bocha_search_mode="web", douban_awards_enabled=False,
                  _env_file=None), llm, "multi_turn", ("bocha",))
     assert no_douban.tools == [BOCHA_SEARCH_TOOL_SCHEMA]
-    # wikipedia 有 v7 schema → 下发 wikipedia schema
+    # wikipedia 有独立 schema → 下发 wikipedia schema
     wiki = WebSearchProducer()._client(settings, llm, "multi_turn",
                                         ("wikipedia", "douban"))
     assert wiki is not llm
@@ -907,14 +907,14 @@ def test_v7_client_swaps_to_function_calling_client():
                  douban_awards_enabled=False, _env_file=None),
         llm, "multi_turn", ("bocha", "baidu"))
     assert empty is llm
-    # 非 OpenAIClient 替身（自带 v7 工具循环语义）→ 原样复用
+    # 非 OpenAIClient 替身（自带多轮调用工具循环语义）→ 原样复用
     plain = SimpleNamespace(model="stub")
     assert WebSearchProducer()._client(settings, plain, "multi_turn",
                                        ("bocha", "douban")) is plain
 
 
-def test_v7_client_reuses_llm_for_mock_and_zero_network():
-    """use_mock_llm / 零网络桩 → 原样复用（v7 的 mock 路径走 MockLLMClient）。"""
+def test_multi_turn_client_reuses_llm_for_mock_and_zero_network():
+    """use_mock_llm / 零网络桩 → 原样复用（多轮调用的 mock 路径走 MockLLMClient）。"""
     from types import SimpleNamespace
 
     producer = WebSearchProducer()
@@ -929,59 +929,59 @@ def test_v7_client_reuses_llm_for_mock_and_zero_network():
         zero_net, "multi_turn", ("bocha", "douban")) is zero_net
 
 
-def test_v7_tools_tool_set_registration():
-    """工具表按有效工具集注册：`_v7_tools` 只注册工具集里的工具（bocha
+def test_multi_turn_tools_tool_set_registration():
+    """工具表按有效工具集注册：`_multi_turn_tools` 只注册工具集里的工具（bocha
     选中时 bocha key 缺失 → 搜索腿空，即使 baidu key 在也不回退）。
-    wikipedia 免密钥 → 有 v7 工具（mediawiki）。豆瓣按勾选+开关双门控。"""
+    wikipedia 免密钥 → 有 wikipedia 工具（mediawiki）。豆瓣按勾选+开关双门控。"""
     producer = WebSearchProducer()
     both_keys = Settings(bocha_search_api_key="bocha-key",
                          bocha_search_mode="web",
                          baidu_search_api_key="baidu-key", _env_file=None)
     # bocha+douban → bocha_search + douban_awards
-    assert list(producer._v7_tools(both_keys, ("bocha", "douban"))) == [
+    assert list(producer._multi_turn_tools(both_keys, ("bocha", "douban"))) == [
         "bocha_search", "douban_awards"]
     # baidu+douban → baidu_search + douban_awards
-    assert list(producer._v7_tools(both_keys, ("baidu", "douban"))) == [
+    assert list(producer._multi_turn_tools(both_keys, ("baidu", "douban"))) == [
         "baidu_search", "douban_awards"]
     # 选中家 key 缺失 → 只剩豆瓣腿（另一家 key 在也不回退）
-    no_bocha = producer._v7_tools(
+    no_bocha = producer._multi_turn_tools(
         Settings(bocha_search_api_key="", baidu_search_api_key="baidu-key",
                  _env_file=None), ("bocha", "douban"))
     assert list(no_bocha) == ["douban_awards"]
-    no_baidu = producer._v7_tools(
+    no_baidu = producer._multi_turn_tools(
         Settings(bocha_search_api_key="bocha-key", baidu_search_api_key="",
                  bocha_search_mode="web", _env_file=None), ("baidu", "douban"))
     assert list(no_baidu) == ["douban_awards"]
     # 豆瓣腿关闭（开关关）→ 仅搜索工具
-    assert list(producer._v7_tools(
+    assert list(producer._multi_turn_tools(
         Settings(bocha_search_api_key="bocha-key",
                  baidu_search_api_key="", bocha_search_mode="web",
                  douban_awards_enabled=False,
                  _env_file=None), ("bocha", "douban"))) == ["bocha_search"]
     # wikipedia 免密钥 → wikipedia_search + douban_awards
-    wiki_tools = producer._v7_tools(both_keys, ("wikipedia", "douban"))
+    wiki_tools = producer._multi_turn_tools(both_keys, ("wikipedia", "douban"))
     assert list(wiki_tools) == ["wikipedia_search", "douban_awards"]
     assert wiki_tools["wikipedia_search"].name == "mediawiki_search"
 
 
-def test_v7_default_tools_skip_douban_when_disabled():
+def test_multi_turn_default_tools_skip_douban_when_disabled():
     """多轮调用默认工具集（bocha+douban）在豆瓣开关关闭时只注册 bocha。"""
     settings = Settings(bocha_search_api_key="bocha-key", _env_file=None,
                         douban_awards_enabled=False)
     producer = WebSearchProducer(settings=settings)
-    tools = producer._v7_tools(settings, effective_search_tools("multi_turn", None))
+    tools = producer._multi_turn_tools(settings, effective_search_tools("multi_turn", None))
     assert set(tools) == {"bocha_search"}
 
 
-def test_v7_unknown_strategy_raises(content_fixture):
+def test_multi_turn_unknown_strategy_raises(content_fixture):
     """策略不在词表 → produce 入口抛 ValueError（未知的联网搜索策略）。"""
-    _seed_library_v7()
+    _seed_agent_library()
     with pytest.raises(ValueError, match="未知的联网搜索策略"):
-        _produce_v7(content_fixture, _routing_transport(calls=[]), _AgentLLM(),
-                    GenerationPolicy(websearch_strategy="v7"))
+        _produce_agent(content_fixture, _routing_transport(calls=[]), _AgentLLM(),
+                    GenerationPolicy(websearch_strategy="agent"))
 
 
-def test_v7_tools_multi_tool_registration():
+def test_multi_turn_tools_multi_tool_registration():
     """多工具并列：工具集逐家注册（bocha+baidu+wikipedia），
     豆瓣按勾选+开关双门控——未勾选不注册；
     单家 key 缺失只影响该家（其余家照常注册）。"""
@@ -991,39 +991,39 @@ def test_v7_tools_multi_tool_registration():
                          baidu_search_api_key="baidu-key",
                          _env_file=None)
     # bocha+baidu+wikipedia 三工具 → 三家并列，未勾 douban → 不带豆瓣
-    tools = producer._v7_tools(both_keys, ("bocha", "baidu", "wikipedia"))
+    tools = producer._multi_turn_tools(both_keys, ("bocha", "baidu", "wikipedia"))
     assert list(tools) == ["bocha_search", "baidu_search", "wikipedia_search"]
     # 勾 douban（开关默认开）→ douban_awards 注册
-    tools_douban = producer._v7_tools(both_keys, ("bocha", "douban"))
+    tools_douban = producer._multi_turn_tools(both_keys, ("bocha", "douban"))
     assert list(tools_douban) == ["bocha_search", "douban_awards"]
     # 勾 douban 但开关关 → 硬禁用
-    tools_douban_off = producer._v7_tools(
+    tools_douban_off = producer._multi_turn_tools(
         Settings(bocha_search_api_key="bocha-key", bocha_search_mode="web",
                  douban_awards_enabled=False, _env_file=None),
         ("bocha", "douban"))
     assert list(tools_douban_off) == ["bocha_search"]
     # 单家 key 缺失 → 该家跳过、其余家照常
-    tools_partial = producer._v7_tools(
+    tools_partial = producer._multi_turn_tools(
         Settings(bocha_search_api_key="", bocha_search_mode="web",
                  baidu_search_api_key="baidu-key", _env_file=None),
         ("bocha", "baidu", "wikipedia"))
     assert list(tools_partial) == ["baidu_search", "wikipedia_search"]
     # 未知工具 → 留痕不注册（ValueError 被捕获）
-    tools_unknown = producer._v7_tools(both_keys, ("xprovider",))
+    tools_unknown = producer._multi_turn_tools(both_keys, ("xprovider",))
     assert list(tools_unknown) == []
     # 纯 wikipedia → 只有 wikipedia_search
-    tools_wiki_only = producer._v7_tools(both_keys, ("wikipedia",))
+    tools_wiki_only = producer._multi_turn_tools(both_keys, ("wikipedia",))
     assert list(tools_wiki_only) == ["wikipedia_search"]
 
 
-def test_v7_site_include_defaults(content_fixture):
+def test_multi_turn_site_include_defaults(content_fixture):
     """站点限定：settings.search_include_sites 存在时工具参数补 include
     （博查竖线串）/sites（百度列表）。"""
-    _seed_library_v7()
+    _seed_agent_library()
     calls: list[dict] = []
     pages = [_page("示例电影", "《示例电影》获第58届金马奖最佳影片。")]
     audit, llm = {}, _AgentLLM()
-    _produce_v7(content_fixture, _routing_transport(pages, calls=calls), llm,
+    _produce_agent(content_fixture, _routing_transport(pages, calls=calls), llm,
                 policy=GenerationPolicy(dir_ids=["dir_award"]), audit=audit,
                 settings=Settings(
                     bocha_search_api_key="bocha-key", bocha_search_mode="web",
@@ -1084,17 +1084,17 @@ class _DoubanFirstLLM(_AgentLLM):
         return super().complete(messages, run_id)
 
 
-def test_v7_douban_awards_fetch_error_feedback(content_fixture, monkeypatch):
+def test_multi_turn_douban_awards_fetch_error_feedback(content_fixture, monkeypatch):
     """豆瓣腿抓取失败：ok=False 错误回执进 role=tool（文案指向改用搜索
     工具），目录不失败——模型可按错误回执换 bocha_search 继续。"""
-    _seed_library_v7()
+    _seed_agent_library()
     from tagplatform.capabilities.tools import douban_awards as mod
 
     monkeypatch.setattr(mod, "_cached_fetch", lambda slug, n: None)
     calls: list[dict] = []
     pages = [_page("示例电影", "《示例电影》获第58届金马奖最佳影片。")]
     audit, llm = {}, _DoubanFirstLLM()
-    out = _produce_v7(content_fixture,
+    out = _produce_agent(content_fixture,
                       _routing_transport(pages, calls=calls), llm,
                       policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
@@ -1111,16 +1111,16 @@ def test_v7_douban_awards_fetch_error_feedback(content_fixture, monkeypatch):
     assert award["dir_error"] == ""
 
 
-def test_v7_douban_awards_fetch_injected(content_fixture, monkeypatch):
+def test_multi_turn_douban_awards_fetch_injected(content_fixture, monkeypatch):
     """豆瓣腿命中路径：注入 fetch 桩 → 整页枚举进资料池（绕 800 截断）、
     资料行编号 [1] 回填、审计 hits 带豆瓣源。"""
-    _seed_library_v7()
+    _seed_agent_library()
     from tagplatform.capabilities.tools import douban_awards as mod
 
     monkeypatch.setattr(mod, "_cached_fetch", lambda slug, n: _douban_page())
     calls: list[dict] = []
     audit, llm = {}, _DoubanFirstLLM()
-    out = _produce_v7(content_fixture,
+    out = _produce_agent(content_fixture,
                       _routing_transport(calls=calls), llm,
                       policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
@@ -1144,16 +1144,16 @@ def test_v7_douban_awards_fetch_injected(content_fixture, monkeypatch):
     assert out
 
 
-def test_v7_douban_awards_query_key_tolerated(content_fixture, monkeypatch):
+def test_multi_turn_douban_awards_query_key_tolerated(content_fixture, monkeypatch):
     """模型把 douban_awards 参数名写成 query（搜索腿同形键名笔误，
     run-ee71 实测过）：producer 容错取值，照常执行不浪费轮次。"""
-    _seed_library_v7()
+    _seed_agent_library()
     from tagplatform.capabilities.tools import douban_awards as mod
 
     monkeypatch.setattr(mod, "_cached_fetch", lambda slug, n: _douban_page())
     calls: list[dict] = []
     audit, llm = {}, _DoubanFirstLLM(arguments_key="query")
-    out = _produce_v7(content_fixture,
+    out = _produce_agent(content_fixture,
                       _routing_transport(calls=calls), llm,
                       policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
@@ -1166,13 +1166,13 @@ def test_v7_douban_awards_query_key_tolerated(content_fixture, monkeypatch):
     assert out
 
 
-def test_v7_douban_awards_disabled_by_settings(content_fixture):
+def test_multi_turn_douban_awards_disabled_by_settings(content_fixture):
     """豆瓣腿关闭（douban_awards_enabled=False）：模型调 douban_awards
     → 「工具未注册」回执（错误列出可用工具），目录不失败。"""
-    _seed_library_v7()
+    _seed_agent_library()
     calls: list[dict] = []
     audit, llm = {}, _DoubanFirstLLM()
-    out = _produce_v7(content_fixture, _routing_transport(calls=calls), llm,
+    out = _produce_agent(content_fixture, _routing_transport(calls=calls), llm,
                       policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit,
                       settings=Settings(
@@ -1237,9 +1237,9 @@ class _FinalizeTransport:
             "usage": {}}
 
 
-def _produce_v7_real_client(content, llm_transport, *, audit=None,
+def _produce_agent_real_client(content, llm_transport, *, audit=None,
                              transport_override=None):
-    """真实 OpenAIClient 驱动 v7：use_mock_llm=True 让 _client 原样返回
+    """真实 OpenAIClient 驱动多轮调用：use_mock_llm=True 让 _client 原样返回
     注入假 transport 的真实客户端——strip_tools kwarg 真实流转到
     transport 桩（零网络红线：全程注入，不出网）。"""
     from tagplatform.capabilities.llm.client import OpenAIClient
@@ -1258,33 +1258,33 @@ def _produce_v7_real_client(content, llm_transport, *, audit=None,
         tool_choice="auto")
     return producer.produce(
         GenerationSpec(
-            task_id="t-ws-v7-strip", asset_id=content.asset.asset_id,
+            task_id="t-ws-multi-turn-strip", asset_id=content.asset.asset_id,
             content=content,
             policy=GenerationPolicy(dir_ids=["dir_award"]),
-            prompt_text="", run_id="ws-v7-strip",
+            prompt_text="", run_id="ws-multi-turn-strip",
             library=try_load_library()),
         llm, MOCK_EMBEDDER, audit_out=audit)
 
 
-def test_v7_finalize_strips_tools_from_request(content_fixture):
+def test_multi_turn_finalize_strips_tools_from_request(content_fixture):
     """交稿剥离主链路：真实 OpenAIClient 下，循环轮请求带 tools/
     tool_choice 且无 response_format（FC 语义），交稿轮请求不带 tools、
     response_format=json_object——json 语法强制输出物理阻断工具调用；
     审计留痕 finalize_tools_stripped。"""
-    _seed_library_v7()
+    _seed_agent_library()
     targets = resolve_targets(try_load_library(), ["dir_award"])
     tags_by_id = {t.tag_id: t for t in targets[0].all_tags}
     audit: dict = {}
     transport = _FinalizeTransport(tags_by_id)
-    out = _produce_v7_real_client(content_fixture, transport, audit=audit)
+    out = _produce_agent_real_client(content_fixture, transport, audit=audit)
     award = audit["directories"][0]
     assert award["dir_error"] == ""
     # 桩循环轮恒返工具调用 → 跑满上限强制交稿（同时覆盖 forced 路径）
-    assert award["tool_round_count"] == MAX_TOOL_ROUNDS_V7
+    assert award["tool_round_count"] == MAX_TOOL_ROUNDS
     assert award["forced_finalize"] is True
     assert award["finalize_tools_stripped"] is True
     seen = transport.seen
-    assert len(seen) == MAX_TOOL_ROUNDS_V7 + 1  # 8 次循环轮 + 1 次剥离交稿
+    assert len(seen) == MAX_TOOL_ROUNDS + 1  # 8 次循环轮 + 1 次剥离交稿
     agent_req, final_req = seen[0], seen[-1]
     assert "tools" in agent_req["extra_body"]
     assert agent_req["extra_body"]["tool_choice"] == "auto"
@@ -1295,11 +1295,11 @@ def test_v7_finalize_strips_tools_from_request(content_fixture):
     assert out  # 桩交稿产出
 
 
-def test_v7_finalize_tool_calls_retry_with_dedicated_hint(content_fixture):
+def test_multi_turn_finalize_tool_calls_retry_with_dedicated_hint(content_fixture):
     """交稿轮仍返回工具调用（修复目标缺陷现场）：记审计
     post_finalize_tool_calls，attempt 1 分流到专用提示（讲明工具已禁用，
     区别于普通解析失败的通用提示）后重新交稿成功。"""
-    _seed_library_v7()
+    _seed_agent_library()
     targets = resolve_targets(try_load_library(), ["dir_award"])
     tags_by_id = {t.tag_id: t for t in targets[0].all_tags}
     base = _FinalizeTransport(tags_by_id)
@@ -1326,13 +1326,13 @@ def test_v7_finalize_tool_calls_retry_with_dedicated_hint(content_fixture):
                     extra_body, max_tokens, include_usage)
 
     audit: dict = {}
-    out = _produce_v7_real_client(content_fixture, wrapped, audit=audit)
+    out = _produce_agent_real_client(content_fixture, wrapped, audit=audit)
     award = audit["directories"][0]
     assert award["post_finalize_tool_calls"] == 1
     assert award["parse_retried"] is True
     # 重试请求的消息尾是专用提示（讲明工具已禁用）
     retry_msgs = base.seen[-1]["messages"]
     assert any(m.get("role") == "user"
-               and m.get("content") == WEBSEARCH_V7_NO_TOOLS_RETRY_HINT
+               and m.get("content") == WEBSEARCH_NO_TOOLS_RETRY_HINT
                for m in retry_msgs)
     assert out

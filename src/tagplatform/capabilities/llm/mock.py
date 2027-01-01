@@ -18,7 +18,7 @@ closed 生成统一走模式 D 的评分腿 prompt（system/user 消息结构）
   逐目录二分——分类目录（含 `## 分类规则` 节）按候选行 tag_id + 片名哈希
   确定性选中，新词目录（含 `## 新词生成规则` 节）按片名哈希确定性产出
   含届次/年份数字的目录主题模拟名称（目录名取自 prompt 的目标目录节，
-  不与任何特定目录主题绑定）；`## 联网搜索智能体`（v7 function calling）
+  不与任何特定目录主题绑定）；`## 联网搜索智能体`（多轮调用 function calling）
   首轮发 bocha_search 工具调用、检索轮按 `- 标签：` 清单行 + `- [n]`
   资料行数确定性产出带引用的归纳行（第一个标签必产出、其余按哈希，
   泛化值写「第N届模拟{标签名}奖」）。
@@ -408,27 +408,27 @@ def _websearch_output(text: str) -> dict:
 
 
 # 目录标签清单行 / 检索资料行（services/generation/websearch/prompts.py 的
-# V6_TAG_LINE_TEMPLATE / _hit_line 渲染，逐字对齐解析；capabilities 不得
+# TAG_LINE_TEMPLATE / _hit_line 渲染，逐字对齐解析；capabilities 不得
 # 反向依赖 services，故正则就地复制）：
 # `- 标签：{tag_id}｜{tag_name}｜{tag_type}｜{description}`、`- [n] 标题｜摘要（链接）`
-_V6_TAG_LINE_RE = re.compile(r"^- 标签：(.+?)｜(.+?)｜(.+?)｜(.*)$", re.MULTILINE)
-_V6_HIT_LINE_RE = re.compile(r"^- \[\d+\]", re.MULTILINE)
+_TAG_LINE_RE = re.compile(r"^- 标签：(.+?)｜(.+?)｜(.+?)｜(.*)$", re.MULTILINE)
+_HIT_LINE_RE = re.compile(r"^- \[\d+\]", re.MULTILINE)
 
 
-# ---- v7（function calling 智能体）分支 ----
+# ---- 多轮调用（function calling 智能体）分支 ----
 
-# v7 分流标志（prompts.WEBSEARCH_V7_MARKER 逐字对齐，就地复制同上）
-_WEBSEARCH_V7_MARKER = "## 联网搜索智能体"
+# 多轮调用分流标志（prompts.WEBSEARCH_AGENT_MARKER 逐字对齐，就地复制同上）
+_WEBSEARCH_AGENT_MARKER = "## 联网搜索智能体"
 
 
 def _title_of(text: str) -> str:
-    """从 prompt 文本取片名（「## 影片」节的《…》行，v7 分流用）。"""
+    """从 prompt 文本取片名（「## 影片」节的《…》行，多轮调用分流用）。"""
     match = _WEBSEARCH_TITLE_RE.search(text)
     return match.group(1) if match else ""
 
 
-def _websearch_v7_messages(messages: list[dict], title: str) -> dict:
-    """v7 智能体轮次输出：无 role=tool 消息 → 发起一次 bocha_search 调用；
+def _websearch_agent_messages(messages: list[dict], title: str) -> dict:
+    """多轮调用智能体轮次输出：无 role=tool 消息 → 发起一次 bocha_search 调用；
     有 → 交稿（按标签清单行产出，第一个标签引 [1]）。
 
     - 首轮（消息里只有初始 user）：返回 tool_calls（bocha_search，
@@ -456,11 +456,11 @@ def _websearch_v7_messages(messages: list[dict], title: str) -> dict:
             },
         }]}
     tool_text = "\n".join(str(m.get("content")) for m in tool_messages)
-    hit_count = len(_V6_HIT_LINE_RE.findall(tool_text))
+    hit_count = len(_HIT_LINE_RE.findall(tool_text))
     if hit_count == 0:
         return {"tags": []}
     rows: list[dict] = []
-    tags = _V6_TAG_LINE_RE.findall(initial)
+    tags = _TAG_LINE_RE.findall(initial)
     for index, (tag_id, tag_name, tag_type, _description) in enumerate(tags):
         key = "websearch-v7|" + title + tag_id
         name = tag_name
@@ -518,9 +518,9 @@ class MockLLMClient:
             out = {"results":[dict(candidate=a,same=a==b) for a,b in pairs]}
         elif _CLOSED_VERIFY_MARKER in text:
             out = _closed_verify_output(text, messages)
-        elif first_message.startswith(_WEBSEARCH_V7_MARKER):
-            # v7 智能体（function calling）：首轮发工具调用、检索轮交稿
-            out = _websearch_v7_messages(messages, _title_of(text))
+        elif first_message.startswith(_WEBSEARCH_AGENT_MARKER):
+            # 多轮调用智能体（function calling）：首轮发工具调用、检索轮交稿
+            out = _websearch_agent_messages(messages, _title_of(text))
         elif first_message.startswith(_WEBSEARCH_MARKER):
             out = _websearch_output(text)
         elif "整体重排" in text:
@@ -539,14 +539,14 @@ class MockLLMClient:
             out = _scorer_output(text, run_id)
         else:
             out = {"tags": []}
-        # v7 工具调用载荷只在 dict 契约分支出现；LLM 召回分支产出裸数组
+        # 多轮调用工具调用载荷只在 dict 契约分支出现；LLM 召回分支产出裸数组
         # （list.pop 不收 (key, default) 两参——f15c0a7 回归，2026-12-24 修）
         tool_calls = out.pop("tool_calls", None) if isinstance(out, dict) \
             else None
         content = json.dumps(out, ensure_ascii=False)
         usage = {"prompt_tokens": 100, "completion_tokens": 50}
         if tool_calls:
-            # v7 工具调用轮：finish_reason="tool_calls"、tool_calls 进 message
+            # 多轮调用工具调用轮：finish_reason="tool_calls"、tool_calls 进 message
             # （与真实端点的 FC 形状一致；content 空串）
             return LLMResponse(content="", usage=usage,
                                raw={"choices": [{"message": {"content": "",

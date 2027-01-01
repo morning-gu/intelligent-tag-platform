@@ -88,15 +88,15 @@ from tagplatform.services.generation.websearch.prompts import (
     BAIDU_SEARCH_TOOL_SCHEMA,
     BOCHA_SEARCH_TOOL_SCHEMA,
     DOUBAN_AWARDS_TOOL_SCHEMA,
-    MAX_TOOL_ROUNDS_V7,
+    MAX_TOOL_ROUNDS,
     WIKIPEDIA_SEARCH_TOOL_SCHEMA,
     WEBSEARCH_CITATION_RETRY_HINT,
-    WEBSEARCH_PROMPT_VERSION,
+    WEBSEARCH_FIXED_PROMPT_VERSION,
     WEBSEARCH_RETRY_HINT,
-    WEBSEARCH_SUMMARY_RETRY_HINT,
-    WEBSEARCH_V7_FORCE_FINALIZE_HINT,
-    WEBSEARCH_V7_NO_TOOLS_RETRY_HINT,
-    WEBSEARCH_V7_PROMPT_VERSION,
+    WEBSEARCH_PARSE_RETRY_HINT,
+    WEBSEARCH_FORCE_FINALIZE_HINT,
+    WEBSEARCH_NO_TOOLS_RETRY_HINT,
+    WEBSEARCH_MULTI_TURN_PROMPT_VERSION,
     _hit_line,
     build_websearch_agent_messages,
     build_websearch_classify_prompt,
@@ -119,22 +119,22 @@ logger = logging.getLogger(__name__)
 _MAX_RESULTS_PER_QUERY = 6
 #: 单目录进 prompt 的检索资料上限（再多的片段只会淹没片名与规则）
 _MAX_HITS_PER_DIR = 8
-#: 单目录资料上限（归纳按标签引用还原证据，资料多些不淹没片名，放宽
-#: 到 12；v7 工具轮命中的截断同此口径）
-_MAX_HITS_PER_DIR_V6 = 12
+#: 单次工具调用命中上限（归纳按标签引用还原证据，资料多些不淹没片名，
+#: 放宽到 12；`_execute_tool` 截断同此口径）
+_MAX_HITS_PER_TOOL_CALL = 12
 #: 证据卡描述长度上限（审核抽屉里一行内可读）
 _MAX_EVIDENCE_CHARS = 300
-#: v7 各工具的 function schema（`_client` 换装下发用）：bocha/baidu/
-#: wikipedia 各自独立 schema，多工具时并列下发。与 `_v7_tools` 的注册
-#: 口径同源。豆瓣是独立增益腿（`_V7_DOUBAN_TOOL_SCHEMA`，不占搜索位）。
-_V7_PROVIDER_TOOL_SCHEMA = {
+#: 多轮调用各工具的 function schema（`_client` 换装下发用）：bocha/baidu/
+#: wikipedia 各自独立 schema，多工具时并列下发。与 `_multi_turn_tools`
+#: 的注册口径同源。豆瓣是独立增益腿（`_DOUBAN_TOOL_SCHEMA`，不占搜索位）。
+_TOOL_SCHEMAS = {
     "bocha": BOCHA_SEARCH_TOOL_SCHEMA,
     "baidu": BAIDU_SEARCH_TOOL_SCHEMA,
     "wikipedia": WIKIPEDIA_SEARCH_TOOL_SCHEMA,
 }
-#: v7 的豆瓣获奖页直查 schema（增益腿，与供应商 schema 并列下发；由
+#: 多轮调用的豆瓣获奖页直查 schema（增益腿，与供应商 schema 并列下发；由
 #: settings.douban_awards_enabled 控制是否下发）
-_V7_DOUBAN_TOOL_SCHEMA = DOUBAN_AWARDS_TOOL_SCHEMA
+_DOUBAN_TOOL_SCHEMA = DOUBAN_AWARDS_TOOL_SCHEMA
 #: 置信度：本模式无置信度计算（分类从候选清单选取、新词凭检索资料
 #: 生成），命中检索资料即依据充分，统一给上档 1.0，避免下游 confidence
 #: 门槛误杀。
@@ -149,15 +149,15 @@ __all__ = ["WebSearchProducer", "prompt_version_for"]
 
 
 def prompt_version_for(policy: GenerationPolicy) -> str:
-    """按策略取口径版本：multi_turn 记 `websearch-v7`，其余（fixed）记
-    v5 版本。
+    """按策略取口径版本：multi_turn 记 `websearch-multi-turn`，其余（fixed）
+    记 `websearch-fixed`。
 
     落 generation_task.prompt_version / 审计与评测 meta（历史结果按版本
     区分口径，fixed/multi_turn 的产出形态不同，指标不可混算）。
     """
     if policy.websearch_strategy == STRATEGY_MULTI_TURN:
-        return WEBSEARCH_V7_PROMPT_VERSION
-    return WEBSEARCH_PROMPT_VERSION
+        return WEBSEARCH_MULTI_TURN_PROMPT_VERSION
+    return WEBSEARCH_FIXED_PROMPT_VERSION
 
 
 def _queries(title: str, target: WebSearchDirTarget) -> tuple[str, ...]:
@@ -243,7 +243,7 @@ def _evidence(title: str, hits: list[SearchHit], start_index: int) -> list[Evide
 
 def _cited_evidence(title: str, hits: list[SearchHit], refs: tuple[int, ...],
                     start_index: int) -> list[Evidence]:
-    """归纳标签的证据卡：只取它引用的资料，不是目录全部资料（v6 §3.4）。
+    """归纳标签的证据卡：只取它引用的资料，不是目录全部资料（引用取证）。
 
     `refs` 是 `SummaryTag.refs`（完整 reason 按出现顺序去重的编号）；落在
     1..len(hits) 之外的编号（模型引了不存在的资料）不产出证据卡。卡号
@@ -289,14 +289,14 @@ class WebSearchProducer:
         元素为 bocha/baidu/wikipedia/douban 标识）逐个对应的 function
         schema（并列下发）、`tool_choice="auto"`——何时检索、搜什么由模型
         自主决定（client._call 在 tools+tool_choice 同设时进入 FC 语义，
-        强制不带 response_format）。schema 下发与 `_v7_tools` 注册同口径：
+        强制不带 response_format）。schema 下发与 `_multi_turn_tools` 注册同口径：
         工具 key 缺失时该家 schema 不下发——工具表为空时目录在
-        `_process_directory_v7` 侧跳过留痕，不静默回退另一家。豆瓣获奖页
+        `_process_directory_multi_turn` 侧跳过留痕，不静默回退另一家。豆瓣获奖页
         直查（douban）在工具集勾选且 `settings.douban_awards_enabled`
         开启时与搜索 schema 并列下发。
 
         两条路径 mock / zero_network 都复用传入 llm（multi_turn 的 mock
-        路径由 MockLLMClient 的 v7 分支驱动工具循环）。换装只针对真实
+        路径由 MockLLMClient 的多轮调用分支驱动工具循环）。换装只针对真实
         OpenAIClient——生产链 produce 收到的 llm 恒为 make_llm_client
         产物；其余替身（测试桩自带工具循环语义）原样复用。inflight_sem
         经 getattr 继承，与 open/open_websearch 子客户端同款。
@@ -306,10 +306,10 @@ class WebSearchProducer:
         if strategy == STRATEGY_MULTI_TURN and isinstance(llm, OpenAIClient):
             schemas = []
             for tool in tools:
-                schema = _V7_PROVIDER_TOOL_SCHEMA.get(tool)
+                schema = _TOOL_SCHEMAS.get(tool)
                 if schema is None:
                     # douban 不在搜索 schema 表（独立增益腿，由勾选+开关
-                    # 门控，拼装在 _v7_tools 侧同口径处理）；未知工具仅留痕
+                    # 门控，拼装在 _multi_turn_tools 侧同口径处理）；未知工具仅留痕
                     logger.warning(
                         "联网搜索：工具 %r 无 function 工具 schema，"
                         "不下发该工具", tool)
@@ -322,7 +322,7 @@ class WebSearchProducer:
                     continue
                 schemas.append(schema)
             if settings.douban_awards_enabled and "douban" in tools:
-                schemas.append(_V7_DOUBAN_TOOL_SCHEMA)
+                schemas.append(_DOUBAN_TOOL_SCHEMA)
             if not schemas:
                 logger.warning(
                     "联网搜索：选中工具 %s 均无可用 function 工具 schema，"
@@ -438,9 +438,9 @@ class WebSearchProducer:
             audit_entry["ai_queries"] = [ai_query]
         return _normalize_items(result.items), ""
 
-    # ------------------------------------------------- v7 工具执行层
+    # ------------------------------------------------- 多轮调用工具执行层
 
-    def _v7_tools(self, settings: Settings,
+    def _multi_turn_tools(self, settings: Settings,
                   tools: tuple[str, ...]) -> dict[str, object]:
         """构造多轮调用的 function 工具表（**只注册有效工具集**：逐个注册
         `tools` 里的工具，mode 恒 web；豆瓣获奖页直查为独立增益腿——按
@@ -456,7 +456,7 @@ class WebSearchProducer:
         漏掉了维基首条「改编自某某小说」的 snippet）。
         api key 缺失不注册（构造器不校验 key，缺 key 的工具执行必失败
         ——注册只会浪费模型轮次换「未配置 key」的错误回执），**不静默
-        回退另一家**：返回空表由 `_process_directory_v7` 跳过目录留痕；
+        回退另一家**：返回空表由 `_process_directory_multi_turn` 跳过目录留痕；
         其余构造失败同样不进表：模型调不到该工具时收到「工具执行失败」
         的 role=tool 回执。
 
@@ -496,7 +496,7 @@ class WebSearchProducer:
                 logger.warning("联网搜索：%s，模型无法调用搜索工具", exc)
         return tools_map
 
-    def _v7_execute_tool(
+    def _execute_tool(
         self, settings: Settings, tools: dict[str, object],
         call: dict,
     ) -> tuple[str, list[SearchHit], dict | None, str]:
@@ -512,7 +512,7 @@ class WebSearchProducer:
 
         douban_awards 特判：参数名是 `award`（非 query）、不分页、结果为
         单条整页枚举——绕开搜索摘要口径的 800 截断（工具侧已按 6000 上
-        限截断），`_MAX_HITS_PER_DIR_V6` 的 12 条上限对单条 item 无影响。
+        限截断），`_MAX_HITS_PER_TOOL_CALL` 的 12 条上限对单条 item 无影响。
         """
         name = str(call.get("function", {}).get("name") or "")
         try:
@@ -531,7 +531,7 @@ class WebSearchProducer:
                     [], {"tool": name, "query": "", "hit_count": 0,
                          "error": "工具未注册"}, "")
         if name == "douban_awards":
-            return self._v7_execute_douban(tool, arguments)
+            return self._execute_douban(tool, arguments)
         query = str(arguments.get("query") or "").strip()
         if not query:
             return ("检索查询词为空，请修正参数后重试或直接交稿。",
@@ -551,15 +551,16 @@ class WebSearchProducer:
             params["sites"] = sites
         result = tool.execute(params)
         if not result.ok:
-            logger.warning("联网搜索 v7：工具 %s 检索失败：%s", name, result.error)
+            logger.warning("联网搜索多轮调用：工具 %s 检索失败：%s",
+                           name, result.error)
             return (f"检索失败：{result.error}", [],
                     {"tool": name, "query": query, "hit_count": 0,
                      "error": result.error}, query)
-        hits = _normalize_items(result.items)[:_MAX_HITS_PER_DIR_V6]
+        hits = _normalize_items(result.items)[:_MAX_HITS_PER_TOOL_CALL]
         return "", hits, {"tool": name, "query": query,
                           "hit_count": len(hits), "error": ""}, query
 
-    def _v7_execute_douban(
+    def _execute_douban(
         self, tool: object, arguments: dict,
     ) -> tuple[str, list[SearchHit], dict | None, str]:
         """douban_awards 工具执行（award 参数；单条整页枚举绕 800 截断）。
@@ -580,7 +581,7 @@ class WebSearchProducer:
                                          "error": "award 为空"}, "")
         result = tool.execute({"award": award})
         if not result.ok:
-            logger.warning("联网搜索 v7：douban_awards 查询失败：%s",
+            logger.warning("联网搜索多轮调用：douban_awards 查询失败：%s",
                            result.error)
             return (f"获奖名单查询失败：{result.error}", [],
                     {"tool": "douban_awards", "query": award, "hit_count": 0,
@@ -723,7 +724,7 @@ class WebSearchProducer:
         按 `spec.policy.websearch_strategy` 分流：`fixed`（固定调用）走
         单轮固定检索路径（联网评测对照基线，用工具集第一个工具单发），
         `multi_turn`（多轮调用）走 function calling 智能体
-        （`_process_directory_v7`，检索时机与检索词由模型自主决定）。两
+        （`_process_directory_multi_turn`，检索时机与检索词由模型自主决定）。两
         策略共享目标解析（都按 `policy.dir_ids` 过滤目录范围）与 per_dir
         隔离兜底。策略不在词表（`WEBSEARCH_STRATEGIES`）→ ValueError。
         """
@@ -792,11 +793,11 @@ class WebSearchProducer:
             started = time.monotonic()
             try:
                 if strategy == STRATEGY_MULTI_TURN:
-                    dir_produced, hits = self._process_directory_v7(
+                    dir_produced, hits = self._process_directory_multi_turn(
                         spec, llm, settings, target, title,
                         hit_counter, audit_entry=entry, tools=tools)
                 else:
-                    dir_produced, hits = self._process_directory(
+                    dir_produced, hits = self._process_directory_fixed(
                         spec, llm, settings, tools[0], target, title,
                         hit_counter, audit_entry=entry)
             except Exception as exc:  # noqa: BLE001 - per_dir 粒度：单目录失败不牵连
@@ -864,7 +865,7 @@ class WebSearchProducer:
             "parse_retried": False,
         }
 
-    def _process_directory(
+    def _process_directory_fixed(
         self, spec: GenerationSpec, llm, settings: Settings, provider: str,
         target: WebSearchDirTarget, title: str, hit_counter: int,
         *, audit_entry: dict,
@@ -949,18 +950,18 @@ class WebSearchProducer:
         audit_entry["tag_count"] = len(dir_produced)
         return dir_produced, hits
 
-    # --------------------------------------------------- v7 单目录子流程
+    # --------------------------------------------------- 多轮调用单目录子流程
 
     @staticmethod
     def _complete_finalize(llm, strip_finalize: bool, messages: list[dict],
                            run_id: str):
-        """v7 交稿阶段 LLM 调用：strip_finalize 时按剥离工具模式请求
+        """多轮调用交稿阶段 LLM 调用：strip_finalize 时按剥离工具模式请求
         （仅 OpenAIClient 支持 kwarg；mock/测试桩原签名调用）。"""
         if strip_finalize:
             return llm.complete(messages, run_id, strip_tools=True)
         return llm.complete(messages, run_id)
 
-    def _process_directory_v7(
+    def _process_directory_multi_turn(
         self, spec: GenerationSpec, llm, settings: Settings,
         target: WebSearchDirTarget, title: str, hit_counter: int,
         *, audit_entry: dict, tools: tuple[str, ...],
@@ -973,7 +974,7 @@ class WebSearchProducer:
         function schema 发起
         调用，producer 本地执行工具并把命中以 `role=tool` 消息回填（资料
         行沿用 `- [n]` 编号，**编号在目录内全局递增、跨轮续号**），直到
-        模型不再调工具（交稿）或轮次达到 `MAX_TOOL_ROUNDS_V7`（此时追加
+        模型不再调工具（交稿）或轮次达到 `MAX_TOOL_ROUNDS`（此时追加
         强制交稿提示再问一次）。交稿轮解析 `parse_websearch_summary`，
         失败带纠正提示以独立 user 消息追加交稿重试一次。产出产出行/审计
         走 `_summary_tags` 同一口径。
@@ -988,7 +989,7 @@ class WebSearchProducer:
             logger.info("联网搜索：零网络客户端，跳过目录 %s", target.dir_name)
             return [], []
 
-        tools_map = self._v7_tools(settings, tools)
+        tools_map = self._multi_turn_tools(settings, tools)
         if not tools_map:
             audit_entry["skipped_reason"] = (
                 f"搜索工具未配置（工具 {'、'.join(tools)} 的 "
@@ -1014,9 +1015,9 @@ class WebSearchProducer:
         # 审计：每轮调用的工具名/参数/命中数（queries 由轮次聚合）
         rounds: list[dict] = []
 
-        # ---- 智能体循环：最多 MAX_TOOL_ROUNDS_V7 轮工具调用
+        # ---- 智能体循环：最多 MAX_TOOL_ROUNDS 轮工具调用
         finalized: LLMResponse | None = None
-        for round_index in range(MAX_TOOL_ROUNDS_V7):
+        for round_index in range(MAX_TOOL_ROUNDS):
             resp = llm.complete(messages, spec.run_id)
             if not resp.ok:
                 raise RuntimeError(
@@ -1034,7 +1035,7 @@ class WebSearchProducer:
                 "tool_calls": tool_calls,
             })
             for call in tool_calls:
-                content, new_hits, round_row, query = self._v7_execute_tool(
+                content, new_hits, round_row, query = self._execute_tool(
                     settings, tools_map, call)
                 fresh: list[SearchHit] = []
                 if new_hits:
@@ -1064,7 +1065,7 @@ class WebSearchProducer:
             # 轮次到上限仍想调工具：追加强制交稿提示再问一次
             messages.append({
                 "role": "user",
-                "content": WEBSEARCH_V7_FORCE_FINALIZE_HINT,
+                "content": WEBSEARCH_FORCE_FINALIZE_HINT,
             })
             audit_entry["forced_finalize"] = True
 
@@ -1075,7 +1076,8 @@ class WebSearchProducer:
         # 工具调用；网关不支持 json_object 时 complete 内建降级为无 rf
         # 重试（剥离开不依赖降级成功，探针已验证两路径均工作）。非
         # OpenAIClient 替身（mock/测试桩）不传 kwarg——它们的 complete
-        # 签名无此参数，且 mock 的 v7 分支在无 tools 请求下天然走交稿语义。
+        # 签名无此参数，且 mock 的多轮调用分支在无 tools 请求下天然走交稿
+        # 语义。
         # 审计键 finalize_tools_stripped 在实际发生剥离调用时设置（循环内
         # 交稿直接复用无新调用，不设——统计只计真实剥离的请求）
         strip_finalize = isinstance(llm, OpenAIClient)
@@ -1092,12 +1094,12 @@ class WebSearchProducer:
                 if finalize_tool_called:
                     messages.append({
                         "role": "user",
-                        "content": WEBSEARCH_V7_NO_TOOLS_RETRY_HINT,
+                        "content": WEBSEARCH_NO_TOOLS_RETRY_HINT,
                     })
                 else:
                     messages.append({
                         "role": "user",
-                        "content": WEBSEARCH_SUMMARY_RETRY_HINT,
+                        "content": WEBSEARCH_PARSE_RETRY_HINT,
                     })
                 audit_entry["parse_retried"] = True
                 finalized = None  # 重试响应必须重新取
@@ -1128,12 +1130,12 @@ class WebSearchProducer:
             except LLMParseError as exc:
                 parse_error = exc
                 logger.warning(
-                    "联网搜索 v7（目录 %s）第 %d 次交稿解析失败：%s；"
+                    "联网搜索多轮调用（目录 %s）第 %d 次交稿解析失败：%s；"
                     "原始输出前 400 字：%r", target.dir_name, attempt + 1,
                     exc, last_raw[:400])
         if output is None:
             raise LLMParseError(
-                f"联网搜索 v7 交稿重试后仍解析失败（目录 {target.dir_name}）: "
+                f"联网搜索多轮调用交稿重试后仍解析失败（目录 {target.dir_name}）: "
                 f"{parse_error}；最后一次原始输出前 400 字：{last_raw[:400]!r}")
 
         # ---- 引用补救（结构合法但有 CAUSE_CITATION 被过滤的行）：
@@ -1150,7 +1152,7 @@ class WebSearchProducer:
                 llm, strip_finalize, retry_messages, spec.run_id)
             if not retry_resp.ok or retry_resp.tool_calls:
                 logger.warning(
-                    "联网搜索 v7（目录 %s）引用补救调用失败或返回工具"
+                    "联网搜索多轮调用（目录 %s）引用补救调用失败或返回工具"
                     "调用，保留首次交稿结果", target.dir_name)
             else:
                 try:
@@ -1159,7 +1161,7 @@ class WebSearchProducer:
                         hit_count=len(hits), prior_kept=output.kept)
                 except LLMParseError:
                     logger.warning(
-                        "联网搜索 v7（目录 %s）引用补救输出解析失败，"
+                        "联网搜索多轮调用（目录 %s）引用补救输出解析失败，"
                         "保留首次交稿结果", target.dir_name)
                 else:
                     output = WebSearchSummaryOutput(
@@ -1203,7 +1205,7 @@ class WebSearchProducer:
         output: WebSearchSummaryOutput, hits: list[SearchHit],
         hit_counter: int,
     ) -> list[ProducedTag]:
-        """归纳产出（v7 交稿解析的产出行）：固定值与泛化值都
+        """归纳产出（多轮调用交稿解析的产出行）：固定值与泛化值都
         `origin="catalog"`，`tag_type` 随库内标签（泛化值的 `tag_name` 是
         模型给出的实际值），证据只取各行引用的资料。"""
         library = spec.library

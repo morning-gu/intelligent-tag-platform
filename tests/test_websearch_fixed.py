@@ -7,7 +7,7 @@ v2 契约（落点完全由 `dir_type=dir_online` 声明，逐目录二分任务
   classify（有标签，候选词表随行）与 newword（无标签）；非 dir_online
   目录不参与；已废弃标签不进候选词表；没有任何 dir_online 目录 → 空
   元组（调用方据此整轮零产出）；`dir_ids` 非空时只保留范围内（含子
-  目录）的目录；`all_tags` 收目录下全部未废弃标签（含泛化值，v6 词表），
+  目录）的目录；`all_tags` 收目录下全部未废弃标签（含泛化值，多轮调用词表），
   二分口径不变；
 - parse_websearch_output：统一 `{"tags": [...]}` 单键契约。结构性问题
   （非 JSON / 顶层非对象 / tags 不是数组）抛 LLMParseError；单条畸形
@@ -60,7 +60,7 @@ from tagplatform.services.generation.websearch.producer import (
 from tagplatform.services.generation.websearch.prompts import (
     SOURCE_LINE_TEMPLATE,
     WEBSEARCH_MARKER,
-    WEBSEARCH_PROMPT_VERSION,
+    WEBSEARCH_FIXED_PROMPT_VERSION,
     build_websearch_classify_prompt,
     build_websearch_newword_prompt,
 )
@@ -238,13 +238,13 @@ def test_resolve_targets_dir_ids_keeps_selected_and_children():
 
 def test_resolve_targets_all_tags_includes_both_types():
     """`all_tags` 收目录下全部未废弃标签（固定值与泛化值都算，库内顺序）；
-    v5 二分不变——泛化值不算分类候选，无固定值仍转新词任务。"""
+    二分口径不变——泛化值不算分类候选，无固定值仍转新词任务。"""
     generalized = {**_tag("tag_horse", "dir_award", "金马奖"),
                    "tag_type": "val_generalized"}
     _seed_library(extra_tags=[generalized])
     award, source = resolve_targets(try_load_library())
     assert [t.tag_id for t in award.all_tags] == ["tag_horse"]
-    assert award.task_type == TASK_NEWWORD  # v5 二分不变
+    assert award.task_type == TASK_NEWWORD  # 二分口径不变
     assert [t.tag_id for t in source.all_tags] == [
         "tag_orig", "tag_novel", "tag_adapt", "tag_script"]
     assert [t.tag_id for t in source.tags] == [t.tag_id for t in source.all_tags]
@@ -425,7 +425,7 @@ def test_prompt_classify_empty_catalog_states_it():
 
 def test_prompt_version_bumped():
     """口径版本随检索策略变更升位（落 meta.prompt_version 区分历史结果）。"""
-    assert WEBSEARCH_PROMPT_VERSION == "websearch-v5"
+    assert WEBSEARCH_FIXED_PROMPT_VERSION == "websearch-fixed"
 
 
 # ---- WebSearchProducer ----
@@ -633,7 +633,7 @@ class _RaisingOnDirLLM:
 def test_producer_queries_are_dir_name_only(content_fixture):
     """v4 单检索词 =《片名》+ 目录名（描述只进 prompt 不进检索词）。
 
-    v5 二跳：新词目录首轮产出含届次/年份（第58届/2020年）→ 按奖项名
+    固定调用二跳：新词目录首轮产出含届次/年份（第58届/2020年）→ 按奖项名
     追加二跳检索（mock 桩对二跳返回同 URL → 去重后无新证据 → 不 refine，
     LLM 仍只调 2 次）；分类目录产出「剧本翻拍」无数字 → 不二跳。
     """
@@ -908,7 +908,7 @@ def test_producer_audit_tracks_per_dir_structure(content_fixture):
     assert audit["title"] == "示例电影"
     assert audit["strategy"] == "fixed"
     assert audit["tools"] == ["bocha"]
-    assert audit["prompt_version"] == "websearch-v5"
+    assert audit["prompt_version"] == "websearch-fixed"
     assert audit["target_dir_count"] == 2
     assert audit["catalog_count"] == 1
     assert audit["new_tag_count"] == 2
@@ -943,7 +943,7 @@ def test_producer_audit_tracks_per_dir_structure(content_fixture):
 
 
 def test_producer_passes_include_sites_to_search(content_fixture, monkeypatch):
-    """v5 站点限定：settings.search_include_sites 透传到搜索工具。
+    """固定调用站点限定：settings.search_include_sites 透传到搜索工具。
 
     博查收 `include` 字符串（`|`/`,` 归一为 `|`）；默认空 = 不传该键
     （行为与未配置时一致）。
@@ -975,7 +975,7 @@ def test_producer_passes_include_sites_to_search(content_fixture, monkeypatch):
 
 
 def test_producer_second_hop_refines_with_new_evidence(content_fixture):
-    """v5 二跳：二跳有新证据（不同 url）→ 合并证据重问 LLM（refine）。
+    """固定调用二跳：二跳有新证据（不同 url）→ 合并证据重问 LLM（refine）。
 
     桩按 url 区分首跳/二跳命中；mock 产出含届次/年份数字触发二跳。
     二跳新证据进 prompt（LLM 调用数 = 首轮 2 + refine 1 = 3），审计
@@ -1035,7 +1035,7 @@ def test_producer_second_hop_refines_with_new_evidence(content_fixture):
 
 
 def test_producer_second_hop_skips_without_new_evidence(content_fixture):
-    """v5 二跳降级：二跳检索返回同 url（无新证据）→ 不 refine，沿用首轮。"""
+    """固定调用二跳降级：二跳检索返回同 url（无新证据）→ 不 refine，沿用首轮。"""
     _seed_library()
     pages = [_page("示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。",
                    url="https://e.test/main")]

@@ -375,11 +375,11 @@ class Settings(BaseSettings):
     # 注意供应商索引差异：博查索引无 baidu.com 系页面，限定百度域会零命中。
     # 空串 = 不限定（默认，行为与未配置时一致）
     search_include_sites: str = ""
-    # 豆瓣获奖页直查工具（v7 智能体增益腿，2026-12-24）：开启后 v7 工具表
-    # 与 schema 恒注册 douban_awards——按届次直抓豆瓣整页获奖枚举，绕开
-    # 搜索摘要截断（金球/欧洲电影节枚举页的摘要覆盖缺口）。无 key 依赖
-    # （免密直连）；关闭 = v7 只注册搜索供应商工具（回到 2026-12-23 行
-    # 为）。TAGPLT_DOUBAN_AWARDS_ENABLED 可覆盖
+    # 豆瓣获奖页直查工具（多轮调用智能体增益腿，2026-12-24）：开启后多轮
+    # 调用工具表与 schema 恒注册 douban_awards——按届次直抓豆瓣整页获奖
+    # 枚举，绕开搜索摘要截断（金球/欧洲电影节枚举页的摘要覆盖缺口）。无
+    # key 依赖（免密直连）；关闭 = 多轮调用只注册搜索供应商工具（回到
+    # 2026-12-23 行为）。TAGPLT_DOUBAN_AWARDS_ENABLED 可覆盖
     douban_awards_enabled: bool = True
     # 企业内网 HTTP 代理地址（如 http://proxyhk.huawei.com:8080）。
     # 代理拦截 TLS 时需配合 http_verify_ssl=False；空串 = 直连
