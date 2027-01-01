@@ -36,8 +36,9 @@ from tagplatform.schemas.content import (
     AssetInfo, AudioEvent, Character, CharacterEmotion, ContentBody, Dialogue,
     DialogueEmotion, MetaInfo, Scene, TimeRange)
 from tagplatform.services.generation import GenerationPolicy, GenerationSpec
+from tagplatform.services.content.materials import (
+    _dialogue_line, _header_lines, _target_character_line)
 from tagplatform.services.generation.closed.materials import (
-    _dialogue_line, _header_lines, _target_character_line,
     character_desc_material, character_dialogue_material,
     character_relevance_material, content_desc_material,
     content_dialogue_material, content_relevance_material,

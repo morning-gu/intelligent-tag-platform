@@ -11,8 +11,9 @@ import json
 from pathlib import Path
 
 from tagplatform.schemas import parse_content
+from tagplatform.services.content.materials import (
+    MAX_CAST_LINES as _MAX_CAST_LINES)
 from tagplatform.services.generation.assemble import _render_content_text
-from tagplatform.services.generation.assemble import _MAX_CAST_LINES
 
 FIXTURE = json.loads(
     (Path(__file__).parent / "fixtures" / "content_movie.json").read_text(
