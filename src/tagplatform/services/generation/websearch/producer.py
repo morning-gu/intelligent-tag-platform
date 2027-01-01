@@ -358,8 +358,8 @@ class WebSearchProducer:
 
     def _client(self, settings: Settings, llm, flow: str = "",
                 provider: str = "", providers: list[str] | None = None):
-        """按流程/配置换装子客户端：v7 → function calling 客户端，配置了
-        websearch_llm_tools → 带内置工具的客户端，其余复用传入 llm。
+        """按流程换装子客户端：v7 → function calling 客户端，其余复用
+        传入 llm。
 
         v7（function calling 智能体）：镜像主 LLM 参数构造 OpenAIClient，
         `tools` = 选中供应商们的 function schema（`providers` 来自
@@ -372,11 +372,6 @@ class WebSearchProducer:
         schema 不下发——工具表为空时目录在 `_process_directory_v7` 侧
         跳过留痕，不静默回退另一家。豆瓣获奖页直查（douban）在勾选且
         `settings.douban_awards_enabled` 开启时与供应商 schema 并列下发。
-
-        内置工具入口（v5/v6）：未配置 websearch_llm_tools 时复用传入
-        llm——零行为变化；配置了则镜像主 LLM 参数构造 OpenAIClient（经
-        extra_body 顶层下发 tools），不设 max_tokens（内置联网搜索的推理
-        轮次不可预估，硬卡会掐断检索中途）。
 
         两条路径 mock / zero_network 都复用传入 llm（v7 的 mock 路径由
         MockLLMClient 的 v7 分支驱动工具循环）。v7 换装只针对真实
@@ -428,22 +423,7 @@ class WebSearchProducer:
                 inflight_sem=getattr(llm, "inflight_sem", None),
                 tools=schemas,
                 tool_choice="auto")
-        if not settings.websearch_llm_tools:
-            return llm
-        return OpenAIClient(
-            model=settings.llm_model,
-            base_url_env=settings.llm_base_url_env,
-            api_key_env=settings.llm_api_key_env,
-            temperature=settings.llm_temperature,
-            request_interval=settings.llm_request_interval,
-            connect_timeout=settings.llm_connect_timeout,
-            read_timeout=settings.llm_read_timeout,
-            call_timeout=settings.llm_call_timeout,
-            max_retries=settings.llm_max_retries,
-            extra_body=dict(settings.llm_extra_body)
-            if settings.llm_extra_body else None,
-            inflight_sem=getattr(llm, "inflight_sem", None),
-            tools=settings.websearch_llm_tools)
+        return llm
 
     def _collect_hits(self, settings: Settings, provider: str, title: str,
                       target: WebSearchDirTarget, llm, queries: tuple[str, ...] = (),
@@ -919,12 +899,11 @@ class WebSearchProducer:
         # v5/v6 取第一家单发（None = 旧单供应商口径，provider 兜底）
         providers = spec.policy.search_providers or [provider]
         flow = spec.policy.websearch_flow
-        # 按流程/配置换装子客户端：v7 → function calling 客户端（tools=
+        # 按流程换装子客户端：v7 → function calling 客户端（tools=
         # 选中供应商们的 schema 列表 + tool_choice="auto"，供应商由
-        # policy.search_providers / search_provider 决定），配置了
-        # websearch_llm_tools → 带内置工具的客户端，其余复用传入 llm
-        # （mock / 零网络桩在 _client 内原样复用，零行为变化）；下游各
-        # LLM 调用点（_ask/_ask_keywords/_ask_summary）签名不动
+        # policy.search_providers / search_provider 决定），其余复用传入
+        # llm（mock / 零网络桩在 _client 内原样复用，零行为变化）；下游
+        # 各 LLM 调用点（_ask/_ask_keywords/_ask_summary）签名不动
         llm = self._client(settings, llm, flow=flow, provider=provider,
                            providers=spec.policy.search_providers)
         title = (spec.content.asset.title or "").strip()
