@@ -243,10 +243,9 @@ class Settings(BaseSettings):
     # 仅作全片级的缺省配额，任务显式 Top-N 与单目录上限优先。
     open_default_content_cap: int = Field(default=10, ge=1)
     open_default_content_per_dir: int = Field(default=2, ge=1)
-    # 一次候选生成请求中的场景数、目标目录数和角色数（角色数仅作用于角色级生成）。
+    # 一次候选生成请求中的场景数和目标目录数。
     mtg_scene_batch_size: OpenBatchSize = 1
     mtg_directory_batch_size: OpenBatchSize = 3
-    mtg_character_batch_size: OpenBatchSize = 1
     # 生产评分是开放生成的必经阶段。
     mtg_judge_model: str = "Qwen3.8-27B"
     mtg_judge_temperature: float = 0.0

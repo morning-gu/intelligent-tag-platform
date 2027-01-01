@@ -440,11 +440,22 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
     assert web.audit["derived"]["status"] == "running"
 
 
+def test_open_batch_rejects_characters_key():
+    """合批旋钮仅剩 scenes/directories：characters 键静默忽略（向后兼容旧请求）。"""
+    from tagplatform.settings import Settings
+
+    batch = OpenGenerationBatch.from_value({"scenes": 2, "characters": 4}, Settings())
+    assert batch.scenes == 2
+    assert batch.directories == 3
+    assert not hasattr(batch, "characters")
+
+
 def test_character_generation_batching_validation_and_mock(content_fixture):
     from tagplatform.capabilities.llm.mock import MockLLMClient
     from tagplatform.schemas.content import Character
     from tagplatform.services.generation.open.character import run_character_generation
     from tagplatform.services.generation.open.types import DirectoryItem
+    from tagplatform.services.tags.open_scoring import MIN_CHARACTER_EVIDENCE_SCENES
 
     film = content_fixture.model_copy(deep=True)
     film.asset.title = "渡口"
@@ -467,7 +478,7 @@ def test_character_generation_batching_validation_and_mock(content_fixture):
     ]
     spec = GenerationSpec("t", "asset", film, GenerationPolicy(), "", "run-char")
 
-    # 1) 每批 1 人：甲仅有 1 个有效场景 S01 -> 发送前跳过该生成批；乙有 S02/S03 -> 正常按目录分批
+    # 1) 单角色执行：甲仅有 1 个有效场景 S01 -> 发送前跳过该角色；乙有 S02/S03 -> 正常按目录分批
     calls_1 = []
 
     class RecordingMock(MockLLMClient):
@@ -477,7 +488,7 @@ def test_character_generation_batching_validation_and_mock(content_fixture):
 
     audit_1 = {}
     cands_1 = run_character_generation(
-        spec, RecordingMock(), dirs, OpenGenerationBatch(1, 2, 1), {"script"}, {}, audit_1
+        spec, RecordingMock(), dirs, OpenGenerationBatch(1, 2), {"script"}, {}, audit_1
     )
     assert audit_1["eligible_characters"] == 2
     assert audit_1["sent_character_ids"] == ["c_b"]
@@ -491,32 +502,29 @@ def test_character_generation_batching_validation_and_mock(content_fixture):
         for c in cands_1
     )
 
-    # 2) 每批 2 人、每批 2 目录：单场角色甲不被预筛掉，与乙合批发送 2 次请求，场景均为 S01/S02/S03，不含 S04
+    # 2) 单角色执行下的校验逻辑：非法角色名（布尔、数字编号、不在本批）与场景引用不足拒绝；
+    #    同名合并与单目录限额仍生效——乙的材料只含 S02/S03，不含 S01/S04
     calls_2 = []
 
     class CustomCharClient:
         def complete(self, messages, run_id, json_mode=True):
             body = messages[-1]["content"]
             calls_2.append((run_id, body))
-            assert "S04" not in body and "丙" not in body
+            assert "S01" not in body and "S04" not in body and "丙" not in body
             if run_id.endswith(":1:0"):
                 rows = [
-                    # 非法角色名（布尔、缺名、数字编号、不在本批）均拒绝
-                    dict(character=True, tag="布尔拒", desc="释义", dir="人物/性格", reason="S01与S02"),
-                    dict(tag="缺名拒", desc="释义", dir="人物/性格", reason="S01与S02"),
-                    dict(character=1, tag="编号拒", desc="释义", dir="人物/性格", reason="S01与S02"),
-                    dict(character="丙", tag="批外拒", desc="释义", dir="人物/性格", reason="S01与S02"),
-                    # 引用不足两场（重复或批外 S04）-> 丢弃，且不占同名合并与限额
-                    dict(character="甲", tag="重信守诺", desc="废", dir="人物/性格", reason="见S01、S01与S04"),
+                    # 非命中角色名（不在本批）拒绝——单角色批内 name 之外皆批外
+                    dict(character="甲", tag="批外拒", desc="释义", dir="人物/性格", reason="S02与S03"),
+                    # 引用不足两场（重复或批外）-> 丢弃，且不占同名合并与限额
+                    dict(character="乙", tag="重信守诺", desc="废", dir="人物/性格", reason="见S02、S02"),
                     # 后续合法同名词仍可入选并仅保留本批有效场景
-                    dict(character="甲", tag="重信守诺", desc="兑现承诺", dir="人物/性格", reason="跨场S01、S04与S02"),
-                    # 同一角色同目录同名保留首条，超 5 条截断；另一角色不共享限额
-                    dict(character="甲", tag="重信守诺", desc="重复", dir="人物/性格", reason="S01与S03重复"),
+                    dict(character="乙", tag="重信守诺", desc="兑现承诺", dir="人物/性格", reason="跨场S01、S04与S02和S03"),
+                    # 同一角色同目录同名保留首条，超 5 条截断
+                    dict(character="乙", tag="重信守诺", desc="重复", dir="人物/性格", reason="S02与S03重复"),
                     *[
-                        dict(character="甲", tag=f"特质{i}", desc="释义", dir="人物/性格", reason="S01与S02")
+                        dict(character="乙", tag=f"特质{i}", desc="释义", dir="人物/性格", reason="S02与S03")
                         for i in range(5)
                     ],
-                    dict(character="乙", tag="重信守诺", desc="乙也可用", dir="人物/性格", reason="S02与S03"),
                 ]
             else:
                 rows = []
@@ -524,21 +532,24 @@ def test_character_generation_batching_validation_and_mock(content_fixture):
 
     audit_2 = {}
     cands_2 = run_character_generation(
-        spec, CustomCharClient(), dirs, OpenGenerationBatch(1, 2, 2), {"script"}, {}, audit_2
+        spec, CustomCharClient(), dirs, OpenGenerationBatch(1, 2), {"script"}, {}, audit_2
     )
     assert len(calls_2) == 2
-    assert audit_2["sent_character_ids"] == ["c_a", "c_b"]
-    c_a_cands = [c for c in cands_2 if c.target.id == "c_a"]
+    assert audit_2["sent_character_ids"] == ["c_b"]
+    assert audit_2["skipped_batches"] == [
+        dict(characters=[dict(character_id="c_a", name="甲")], scenes=["S01"],
+             reason=f"本批有效场景不足 {MIN_CHARACTER_EVIDENCE_SCENES} 个")
+    ]
+    assert [len(r["characters"]) for r in audit_2["requests"]] == [1, 1]
     c_b_cands = [c for c in cands_2 if c.target.id == "c_b"]
-    assert len(c_a_cands) == 5
-    assert c_a_cands[0].tag == "重信守诺" and c_a_cands[0].scenes == ("S01", "S02")
-    assert len(c_b_cands) == 1 and c_b_cands[0].tag == "重信守诺"
+    assert len(c_b_cands) == 5
+    assert c_b_cands[0].tag == "重信守诺" and c_b_cands[0].scenes == ("S02", "S03")
     assert len(audit_2["merges"]) == 1
     assert len(audit_2["truncated"]) == 1
-    assert len(audit_2["invalid_routes"]) == 5
+    assert len(audit_2["invalid_routes"]) == 2
     assert audit_2["usage"]["calls"] == 2
 
-    # 3) 单批 1 个角色时，若模型省略 character 字段，程序可直接绑定到本批唯一角色
+    # 3) 单角色执行下若模型省略 character 字段，程序可直接绑定到该请求的唯一角色
     class SingleCharOmitClient:
         def complete(self, messages, run_id, json_mode=True):
             rows = [
@@ -549,8 +560,104 @@ def test_character_generation_batching_validation_and_mock(content_fixture):
 
     audit_3 = {}
     cands_3 = run_character_generation(
-        spec, SingleCharOmitClient(), dirs[:1], OpenGenerationBatch(1, 1, 1), {"script"}, {}, audit_3
+        spec, SingleCharOmitClient(), dirs[:1], OpenGenerationBatch(1, 1), {"script"}, {}, audit_3
     )
     assert len(cands_3) == 1
     assert cands_3[0].tag == "沉稳担当" and cands_3[0].target.id == "c_b"
     assert len(audit_3["invalid_routes"]) == 1
+
+
+def test_character_generation_single_character_material(content_fixture):
+    """角色材料恒单角色：材料文本 == character_material(content, 该角色, modalities)，
+    含「目标角色：」单行、出场场景块、无其他角色情绪行；每请求 record 恰 1 个角色。"""
+    from tagplatform.capabilities.llm.mock import MockLLMClient
+    from tagplatform.schemas.content import Character, CharacterEmotion
+    from tagplatform.services.content.materials import character_material
+    from tagplatform.services.generation.open.character import run_character_generation
+    from tagplatform.services.generation.open.types import DirectoryItem
+
+    film = content_fixture.model_copy(deep=True)
+    film.asset.title = "渡口"
+    film.content.characters = [
+        Character(character_id="c_a", name="甲", description="船长", aliases=["老大"]),
+        Character(character_id="c_b", name="乙", description="新船员"),
+    ]
+    base = film.content.scenes[0]
+    film.content.scenes = [
+        base.model_copy(update={
+            "scene_id": "S01", "description": "甲乙同场", "character_ids": ["c_a", "c_b"],
+            "character_emotions": [
+                CharacterEmotion(character="甲", emotion="沉稳"),
+                CharacterEmotion(character="乙", emotion="紧张"),
+            ],
+        }),
+        base.model_copy(update={"scene_id": "S02", "description": "甲乙同场", "character_ids": ["c_a", "c_b"]}),
+        base.model_copy(update={"scene_id": "S03", "description": "乙独自出场", "character_ids": ["c_b"]}),
+    ]
+    dirs = [DirectoryItem("d1", "性格", "人物/性格", "稳定倾向", "character")]
+    spec = GenerationSpec("t", "asset", film, GenerationPolicy(), "", "run-mat")
+    bodies = []
+
+    class RecordingMock(MockLLMClient):
+        def complete(self, messages, run_id, json_mode=True):
+            bodies.append(messages[-1]["content"])
+            return super().complete(messages, run_id)
+
+    audit = {}
+    cands = run_character_generation(
+        spec, RecordingMock(), dirs, OpenGenerationBatch(1, 1), {"script"}, {}, audit
+    )
+    # 甲（S01/S02）与乙（S01/S02/S03）各一次请求，record 恰 1 个角色、scenes 为其出场场景
+    assert [r["characters"] for r in audit["requests"]] == [
+        [{"character_id": "c_a", "name": "甲"}],
+        [{"character_id": "c_b", "name": "乙"}],
+    ]
+    assert [r["scenes"] for r in audit["requests"]] == [["S01", "S02"], ["S01", "S02", "S03"]]
+    # mock 请求体首段材料与 character_material 逐字节一致（mock 锚与渲染层互锁）
+    materials = [body.split("## 目标目录", 1)[0].rstrip("\n") for body in bodies]
+    raw_by_name = {c.name: c for c in film.content.characters}
+    assert materials[0] == character_material(film, raw_by_name["甲"], {"script"})
+    assert materials[1] == character_material(film, raw_by_name["乙"], {"script"})
+    mat_a, mat_b = materials
+    # 目标角色单行（含别名段）恒输出；无人物列表
+    assert "目标角色：\n- 甲：船长，别名：老大" in mat_a
+    assert "目标角色：\n- 乙：新船员" in mat_b
+    assert "人物列表：" not in mat_a and "人物列表：" not in mat_b
+    # 出场块情绪仅目标角色（S01 源数据甲乙都有情绪行）
+    assert "  人物情绪：\n  - 甲：沉稳" in mat_a and "  - 乙：紧张" not in mat_a
+    assert "  人物情绪：\n  - 乙：紧张" in mat_b and "  - 甲：沉稳" not in mat_b
+    # 出场场景块只含本人场景
+    assert "- scene_id：S01" in mat_a and "- scene_id：S02" in mat_a and "S03" not in mat_a
+    assert "- scene_id：S03" in mat_b
+    # mock 按目标角色节解析姓名 → 每角色一条挂载
+    assert [(c.target.id, c.tag) for c in cands] == [("c_a", "重信守诺"), ("c_b", "重信守诺")]
+
+
+def test_character_skip_below_min_evidence(content_fixture):
+    """有效场景数不足 MIN_CHARACTER_EVIDENCE_SCENES 的角色进 skipped_batches，不发请求。"""
+    from tagplatform.capabilities.llm.mock import MockLLMClient
+    from tagplatform.schemas.content import Character
+    from tagplatform.services.generation.open.character import run_character_generation
+    from tagplatform.services.generation.open.types import DirectoryItem
+    from tagplatform.services.tags.open_scoring import MIN_CHARACTER_EVIDENCE_SCENES
+
+    film = content_fixture.model_copy(deep=True)
+    film.content.characters = [Character(character_id="c_a", name="甲", description="船长")]
+    base = film.content.scenes[0]
+    film.content.scenes = [
+        base.model_copy(update={"scene_id": "S01", "description": "甲在S01出场", "character_ids": ["c_a"]}),
+    ]
+    dirs = [DirectoryItem("d1", "性格", "人物/性格", "稳定倾向", "character")]
+    spec = GenerationSpec("t", "asset", film, GenerationPolicy(), "", "run-skip")
+    audit = {}
+    cands = run_character_generation(
+        spec, MockLLMClient(), dirs, OpenGenerationBatch(1, 1), {"script"}, {}, audit
+    )
+    assert cands == []
+    assert audit["items"] == 0
+    assert audit["skipped_batches"] == [
+        dict(characters=[dict(character_id="c_a", name="甲")], scenes=["S01"],
+             reason=f"本批有效场景不足 {MIN_CHARACTER_EVIDENCE_SCENES} 个")
+    ]
+    assert audit["sent_character_ids"] == []
+    assert "requests" not in audit  # 未发出任何 LLM 请求

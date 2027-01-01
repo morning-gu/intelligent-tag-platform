@@ -35,9 +35,9 @@ from typing import Annotated, Literal
 
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Discriminator, Field, Tag, ValidationError
+from pydantic import BaseModel, Discriminator, Field, Tag, ValidationError, model_validator
 
-from tagplatform.schemas.generation import OpenGenerationBatch
+from tagplatform.schemas.generation import OpenGenerationBatch, strip_removed_batch_keys
 from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.eval.open_report import summarize_open_judge
 from tagplatform.services.generation import GenerationPolicy, list_producers
@@ -90,6 +90,12 @@ class _GenerationRunInputs(BaseModel):
     web_memes_provider: Literal["qianfan", "bocha"] | None = None
     film_references_enabled: bool | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed_batch_keys(cls, value):
+        # characters 合批旋钮已移除（二期拍板 3）：旧载荷整键剔除而非 422
+        return strip_removed_batch_keys(value)
+
 
 class _StandardGenerationRunRequest(_GenerationRunInputs):
     mode: str = Field(json_schema_extra={"not": {"const": "open"}})
@@ -113,6 +119,12 @@ class _OpenGenerationRunPolicy(BaseModel, extra="forbid"):
     web_memes_enabled: bool | None = None
     web_memes_provider: Literal["qianfan", "bocha"] | None = None
     film_references_enabled: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed_batch_keys(cls, value):
+        # characters 合批旋钮已移除（二期拍板 3）：旧载荷整键剔除而非 422
+        return strip_removed_batch_keys(value)
 
 
 class _OpenGenerationRunRequest(_GenerationRunInputs):

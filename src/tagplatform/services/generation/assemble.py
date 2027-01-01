@@ -244,7 +244,11 @@ def load_assembly_context(mode: str, policy_json: str = "",
     raw_policy = (policy_json or "").strip()
     policy_fields = json.loads(raw_policy) if raw_policy else {}
     if policy_fields.get("generation_batch") is not None:
-        policy_fields["generation_batch"] = OpenGenerationBatch(**policy_fields["generation_batch"])
+        # characters 旋钮已移除（2027-01 二期）：旧 policy JSON 可能仍携带
+        # characters 键——过滤未知键构造，旧任务重放不再 TypeError
+        policy_fields["generation_batch"] = OpenGenerationBatch(
+            **{k: v for k, v in policy_fields["generation_batch"].items()
+               if k in ("scenes", "directories")})
     policy = GenerationPolicy(**policy_fields)
     # producer 分发与模板常量：builds_prompt=True 的生产器自拼 prompt
     # （open 多轮流水线 / closed 的评分腿在 scorer.py 内 system/user

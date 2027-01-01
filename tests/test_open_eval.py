@@ -636,13 +636,13 @@ def test_open_eval_character_report_and_rereview(tmp_path, content_fixture):
     child = service.rereview(rid)
     assert child["reviewed"] == 1 and child["review_failed"] == 0
 
-    # 旧快照缺少 characters 字段时，从配置补默认值；不再接受旧元组/列表形式且执行 1-16 校验
+    # 旧快照缺 scenes/directories 字段时，从配置补默认值；不再接受旧元组/列表形式且执行 1-16 校验
     from tagplatform.schemas.generation import OpenGenerationBatch
 
-    assert OpenGenerationBatch.from_value({"scenes": 2, "directories": 3}, cfg) == OpenGenerationBatch(2, 3, 1)
+    assert OpenGenerationBatch.from_value({"scenes": 2, "directories": 3}, cfg) == OpenGenerationBatch(2, 3)
     for invalid_value in ((2, 3), [2, 3], {"scenes": 0}):
         with pytest.raises(ValueError):
             OpenGenerationBatch.from_value(invalid_value, cfg)
-    for bad_args in ((0, 1, 1), (1, 17, 1), (True, 1, 1)):
+    for bad_args in ((0, 1), (1, 17), (True, 1)):
         with pytest.raises(ValueError):
             OpenGenerationBatch(*bad_args)

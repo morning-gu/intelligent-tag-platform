@@ -890,52 +890,6 @@ def test_end_to_end_character_pipeline_modes_and_regressions(tmp_path, content_f
     assert audit["usage"].get("calls", 0) == expected_calls
 
 
-def test_character_scoring_batches_independent_of_generation_batch_size(tmp_path, content_fixture):
-    from tagplatform.schemas.content import Character
-    from tagplatform.schemas.generation import OpenGenerationBatch
-
-    film = content_fixture.model_copy(deep=True)
-    film.content.characters = [
-        Character(character_id=f"c{i}", name=f"角色{i}", description=f"描述{i}") for i in (1, 2, 3)
-    ]
-    base = film.content.scenes[0]
-    film.content.scenes = [
-        base.model_copy(update={"scene_id": f"s{i}", "description": f"剧情{i}", "character_ids": ["c1", "c2", "c3"]})
-        for i in (1, 2)
-    ]
-    lib = TagLibrary(
-        [Directory("dch", "人物性格", DIR_DYNAMIC, "character")],
-        [TagDef("tch", "dch", "重信守诺", description="角色词")],
-    )
-    judge_batches_by_size = {}
-    for char_batch_size in (1, 3):
-        judge_seen = []
-
-        class SpyClient(MockLLMClient):
-            def complete(self, messages, run_id, json_mode=True):
-                if ":judge:" in run_id:
-                    judge_seen.append((run_id, messages[-1]["content"]))
-                return super().complete(messages, run_id)
-
-        spec = GenerationSpec(
-            "t",
-            f"b{char_batch_size}",
-            film,
-            GenerationPolicy(dir_ids=["dch"], generation_batch=OpenGenerationBatch(1, 1, char_batch_size)),
-            "",
-            "run",
-            library=lib,
-        )
-        cfg = Settings(use_mock_llm=True, open_library_enabled=False, mtg_modalities="script")
-        tags = pipeline.run_open_generation(
-            spec, SpyClient(), MockEmbedder(), settings=cfg, report_dir=tmp_path
-        )
-        assert sorted(t.target_id for t in tags) == ["c1", "c2", "c3"]
-        judge_batches_by_size[char_batch_size] = judge_seen
-
-    assert judge_batches_by_size[1] == judge_batches_by_size[3]
-
-
 def test_mount_catalog_hits_quota_toggle(content_fixture):
     from tagplatform.services.generation.open.mount import mount
     from tagplatform.services.generation.open.types import AlignmentResult, PipelineAudit

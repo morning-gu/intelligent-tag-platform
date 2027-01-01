@@ -1,4 +1,4 @@
-"""角色级独立生成：按角色批与目录批笛卡尔切分，校验角色名与至少两个本批有效场景。"""
+"""角色级独立生成：逐角色单角色请求，校验角色名与至少两个本批有效场景。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ from time import perf_counter
 
 from tagplatform.capabilities.llm.scheduling import join, run_sync
 from tagplatform.capabilities.prompts.open_generation import CHARACTER_GENERATION_PROMPT
-from tagplatform.services.content.rendering import FilmMaterial
+from tagplatform.services.content.materials import character_material
+from tagplatform.services.content.rendering import FilmMaterial, _filter_frame_parts
 from tagplatform.services.tags.open_scoring import (
     MIN_CHARACTER_EVIDENCE_SCENES,
     Target,
@@ -66,64 +67,60 @@ async def generate_characters(
         frames,
         audit,
     )
-    char_batches = list(batches(index.usable, batch.characters))
     dir_groups = list(batches(dirs, batch.directories))
 
     scheduled = []
     sent_ids: set[str] = set()
     batch_no = 0
-    for char_chunk in char_batches:
-        char_mat = material.for_characters([c.character_id for c in char_chunk])
-        char_mapping = [
-            dict(character_id=c.character_id, name=c.name)
-            for c in char_mat.characters
-        ]
-        if len(char_mat.material.known_ids) < MIN_CHARACTER_EVIDENCE_SCENES:
+    for profile in index.usable:
+        mapping = dict(character_id=profile.character_id, name=profile.name)
+        if len(profile.visible_scene_ids) < MIN_CHARACTER_EVIDENCE_SCENES:
             audit["skipped_batches"].append(
                 dict(
-                    characters=char_mapping,
-                    scenes=list(char_mat.scene_ids),
+                    characters=[mapping],
+                    scenes=list(profile.visible_scene_ids),
                     reason=f"本批有效场景不足 {MIN_CHARACTER_EVIDENCE_SCENES} 个",
                 )
             )
             continue
-        sent_ids.update(c.character_id for c in char_mat.characters)
+        sent_ids.add(profile.character_id)
         parts = (
-            *(
-                (dict(type="text", text=char_mat.material.text),)
-                if char_mat.material.text
-                else ()
+            dict(
+                type="text",
+                text=character_material(
+                    spec.content, index.raw_by_id[profile.character_id], modalities
+                ),
             ),
-            *char_mat.material.parts,
+            *_filter_frame_parts(material.parts, set(profile.visible_scene_ids)),
         )
         for target_dirs in dir_groups:
             batch_no += 1
             scheduled.append(
                 (
                     batch_no,
-                    char_mat,
+                    profile,
                     task.proposals(
                         batch_no,
                         (),
                         target_dirs,
                         material_parts=parts,
-                        scene_ids=char_mat.scene_ids,
-                        extra_record={"characters": char_mapping},
+                        scene_ids=tuple(profile.visible_scene_ids),
+                        extra_record={"characters": [mapping]},
                     ),
                 )
             )
 
     responses = await join(*(coro for _, _, coro in scheduled)) if scheduled else []
     slots: dict[tuple[str, str], dict[str, OpenCandidate]] = defaultdict(dict)
-    for (_, char_mat, _), proposals in zip(scheduled, responses, strict=True):
-        valid_batch_scenes = char_mat.material.known_ids
+    for (_, profile, _), proposals in zip(scheduled, responses, strict=True):
+        valid_batch_scenes = frozenset(profile.visible_scene_ids)
+        id_by_name = {profile.name: profile.character_id}
         for cid, d, row in proposals:
             if row.character:
-                character_id = char_mat.id_by_name.get(row.character)
-            elif len(char_mat.characters) == 1:
-                character_id = char_mat.characters[0].character_id
+                character_id = id_by_name.get(row.character)
             else:
-                character_id = None
+                # 单角色执行：模型省略 character 字段时直接绑定该请求的唯一角色
+                character_id = profile.character_id
             if character_id is None:
                 task.invalid(cid, row, "角色名缺失或不在本批")
                 continue

@@ -329,13 +329,12 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     dataset_root = _write_dataset(tmp_path / "dataset", assets=1)
     monkeypatch.setattr(client.app.state.settings, "mtg_scene_batch_size", 4)
     monkeypatch.setattr(client.app.state.settings, "mtg_directory_batch_size", 3)
-    monkeypatch.setattr(client.app.state.settings, "mtg_character_batch_size", 2)
 
     defaults = client.get("/api/v1/generation/open-batch-defaults")
     assert defaults.status_code == 200
     assert defaults.json()["scenes"] == 4
     assert defaults.json()["directories"] == 3
-    assert defaults.json()["characters"] == 2
+    assert "characters" not in defaults.json()
 
     assert _post_run(client, dataset_root, mode="open", concurrency=0).status_code == 422
     # 词表外字段仍被 extra="forbid" 拒绝（max_tags 自拍板 1 起已是开放策略
@@ -343,6 +342,7 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     rejected = _post_run(client, dataset_root, mode="open", policy={"no_such_field": 1})
     assert rejected.status_code == 422, rejected.text
 
+    # 旧请求形状（携带 characters 键）仍被接受：未知键静默忽略（旋钮已移除）
     resp = _post_run(client, dataset_root, mode="open",
                      concurrency=1, generation_batch={"scenes": 1, "directories": 1, "characters": 3},
                      web_memes_enabled=True, web_memes_provider="bocha",
@@ -351,7 +351,7 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     run_id = resp.json()["run_id"]
     run_dir = _run_dir(client, run_id)
     meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
-    assert meta["policy"]["generation_batch"] == {"scenes": 1, "directories": 1, "characters": 3}
+    assert meta["policy"]["generation_batch"] == {"scenes": 1, "directories": 1}
     assert meta["policy"]["web_memes_enabled"] is True
     # 未设 max_tags 以 None 留痕（拍板 1：未设回落现状 10/2）
     assert meta["policy"]["max_tags"] is None
@@ -359,7 +359,7 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     assert meta["policy"]["web_memes_provider"] == "bocha"
     audit = json.loads((run_dir / "audit" / "movie_001.json")
                        .read_text(encoding="utf-8"))
-    assert audit["params"]["generation_batch"] == {"scenes": 1, "directories": 1, "characters": 3}
+    assert audit["params"]["generation_batch"] == {"scenes": 1, "directories": 1}
     assert meta["concurrency"] == audit["params"]["concurrency"] == 1
     assert meta["request_progress"]["inflight"] == 0
     assert audit["params"]["web_memes_enabled"] is True
@@ -369,13 +369,13 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     assert {"max_total_tags", "max_final_tags"}.isdisjoint(audit["params"])
     assert audit["params"]["web_memes_provider"] == "bocha"
 
-    # 旧格式仅传 scenes/directories 时兼容补默认值 characters=1
+    # 仅传 scenes/directories 的旧格式照常接受（characters 旋钮已移除，不再补写）
     legacy = _post_run(client, dataset_root, mode="open",
                        generation_batch={"scenes": 2, "directories": 2})
     assert legacy.status_code == 200, legacy.text
     legacy_meta = json.loads((_run_dir(client, legacy.json()["run_id"]) / "meta.json")
                              .read_text(encoding="utf-8"))
-    assert legacy_meta["policy"]["generation_batch"] == {"scenes": 2, "directories": 2, "characters": 1}
+    assert legacy_meta["policy"]["generation_batch"] == {"scenes": 2, "directories": 2}
 
     # 拍板 1/9：显式 max_tags 成为开放策略合法字段并贯通到 mtg 审计 params
     topn = _post_run(client, dataset_root, mode="open", policy={"max_tags": 5})
@@ -391,13 +391,13 @@ def test_run_open_policy_recorded_in_meta_and_audit(client, tmp_path, monkeypatc
     assert resp.status_code == 422, resp.text
     assert "请选择搜索引擎" in resp.json()["detail"]
 
-    # 缺省合批：settings 值（4/3/2）随默认策略并进 policy；热梗关闭时引擎留空
+    # 缺省合批：settings 值（4/3）随默认策略并进 policy；热梗关闭时引擎留空
     resp = _post_run(client, dataset_root, mode="open")
     assert resp.status_code == 200, resp.text
     meta = json.loads((_run_dir(client, resp.json()["run_id"]) / "meta.json")
                       .read_text(encoding="utf-8"))
     assert meta["concurrency"] == 4
-    assert meta["policy"]["generation_batch"] == {"scenes": 4, "directories": 3, "characters": 2}
+    assert meta["policy"]["generation_batch"] == {"scenes": 4, "directories": 3}
     assert meta["policy"]["web_memes_enabled"] is False
     assert meta["policy"]["web_memes_provider"] is None
 
@@ -738,7 +738,7 @@ def test_open_batch_defaults_include_configured_modalities(client, monkeypatch, 
     resp = client.get("/api/v1/generation/open-batch-defaults")
     assert resp.status_code == 200
     body = resp.json()
-    assert set(body) == {"scenes", "directories", "characters", "web_memes_enabled", "modalities"}
+    assert set(body) == {"scenes", "directories", "web_memes_enabled", "modalities"}
     assert body["modalities"] == expected
 
 
