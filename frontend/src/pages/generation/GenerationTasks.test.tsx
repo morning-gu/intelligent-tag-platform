@@ -746,7 +746,7 @@ describe('GenerationTasks 创建打标任务（单选影片 + 复用内容管理
 
     fireEvent.click(screen.getByRole('button', { name: /创\s*建$/ }))
     await waitFor(() => expect(postedBody()).toBeDefined())
-    // 整体相等：不含 min_confidence、不含非联网目录 id、不含 search_provider
+    // 整体相等：不含 min_confidence、不含非联网目录 id
     expect(JSON.parse(postedBody()!)).toEqual({
       assets: ['tt0068646'],
       mode: 'websearch',
@@ -1106,7 +1106,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     expect(within(detailSection).getByText('希望救赎')).toBeInTheDocument()
   })
 
-  it('联网搜索任务「审计」Tab 展示搜索引擎、检索词与命中资料列表', async () => {
+  it('联网搜索任务「审计」Tab 展示工具、检索词与命中资料列表', async () => {
     const wsRun: GenerationRunMeta = {
       run_id: 'run-20261208-150000-ws01',
       mode: 'websearch',
@@ -1144,7 +1144,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
             mode: 'websearch',
             asset_id: 'tt0068646',
             title: '教父',
-            provider: 'bocha',
+            tools: ['bocha', 'douban'],
             queries: ['《教父》获奖情况/荣誉', '《教父》获奖情况/荣誉 历届奖项记录'],
             search_error: '',
             skipped_reason: '',
@@ -1190,7 +1190,9 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     expect(within(detailSection).queryByText('1.00')).not.toBeInTheDocument()
 
     fireEvent.click(await within(detailSection).findByRole('tab', { name: '审计' }))
-    expect(await within(detailSection).findByText('博查')).toBeInTheDocument()
+    // 工具描述项：audit.tools 逐个取中文工具名后「、」连接
+    expect(await within(detailSection).findByText('博查、豆瓣')).toBeInTheDocument()
+    expect(within(detailSection).getByText('工具')).toBeInTheDocument()
     expect(within(detailSection).getByText('《教父》获奖情况/荣誉')).toBeInTheDocument()
     expect(within(detailSection).getByText('获第45届奥斯卡最佳影片奖')).toBeInTheDocument()
     // v5 分类/新词条目维持旧产出文案（newword 条目：分类 0 · 新词 1）
@@ -1199,7 +1201,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     )).toBeInTheDocument()
   })
 
-  it('联网搜索任务「审计」Tab 归纳目录块展示关键字来源、关键字、耗时与被过滤标签', async () => {
+  it('联网搜索任务「审计」Tab 归纳目录块展示耗时与被过滤标签', async () => {
     const wsRun: GenerationRunMeta = {
       run_id: 'run-20261217-100000-ws06',
       mode: 'websearch',
@@ -1235,7 +1237,7 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
             mode: 'websearch',
             asset_id: 'tt0068646',
             title: '教父',
-            provider: 'bocha',
+            tools: ['bocha', 'douban'],
             queries: ['《教父》获奖记录'],
             search_error: '',
             skipped_reason: '',
@@ -1250,8 +1252,6 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
                 dir_path: '属性类标签/获奖情况/荣誉',
                 task_type: 'summary',
                 description: '记录影片获得的奖项与荣誉名称',
-                keyword_source: 'generated',
-                keywords: ['获奖记录', '历届奥斯卡'],
                 queries: ['《教父》获奖记录', '《教父》历届奥斯卡'],
                 ai_queries: ['《教父》获奖情况/荣誉 记录影片获得的奖项与荣誉名称'],
                 second_hop: {
@@ -1295,15 +1295,10 @@ describe('GenerationTasks 任务详情（统一双 Tab、七列表与差异化�
     const detailSection = await screen.findByLabelText('任务详情')
     fireEvent.click(await within(detailSection).findByRole('tab', { name: '审计' }))
 
-    // 任务类型「归纳」+ 关键字来源/关键字/耗时三个描述项
+    // 任务类型「归纳」+ 耗时描述项（关键字来源/关键字已随 v7 类型清理退役）
     expect(await within(detailSection).findByText('归纳')).toBeInTheDocument()
-    // generated → 生成（exact 文本匹配，不会误命中「生成模型」等长串）
-    expect(within(detailSection).getByText('生成')).toBeInTheDocument()
-    expect(within(detailSection).getByText('获奖记录')).toBeInTheDocument()
-    expect(within(detailSection).getByText('历届奥斯卡')).toBeInTheDocument()
     expect(within(detailSection).getByText('1.2 秒')).toBeInTheDocument()
-    // 关键字与检索词分开渲染（生成模式检索词带片名前缀）
-    expect(within(detailSection).getByText('《教父》获奖记录')).toBeInTheDocument()
+    expect(within(detailSection).queryByText('关键字来源')).not.toBeInTheDocument()
 
     // 双发审计：AI 检索词与二跳补查摘要
     expect(within(detailSection).getByText('《教父》获奖情况/荣誉 记录影片获得的奖项与荣誉名称')).toBeInTheDocument()
