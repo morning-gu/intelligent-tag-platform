@@ -42,7 +42,10 @@ from tagplatform.services.generation.websearch.prompts import (
 )
 from tagplatform.services.generation.websearch.producer import (
     WebSearchProducer,
-    flow_prompt_version,
+    prompt_version_for,
+)
+from tagplatform.services.generation.websearch.strategy import (
+    effective_search_tools,
 )
 from tagplatform.services.generation.websearch.targets import (
     resolve_targets,
@@ -178,7 +181,8 @@ def _seed_library_v7() -> None:
 def _spec(content, policy=None):
     return GenerationSpec(
         task_id="t-ws-v7", asset_id=content.asset.asset_id,
-        content=content, policy=policy or GenerationPolicy(websearch_flow="v7"),
+        content=content,
+        policy=policy or GenerationPolicy(websearch_strategy="multi_turn"),
         prompt_text="", run_id="ws-v7", library=try_load_library())
 
 
@@ -222,15 +226,17 @@ def _produce_v7(content, transport, llm, policy=None, *, audit=None,
                             MOCK_EMBEDDER, audit_out=audit)
 
 
-def test_v7_flow_version_and_audit_meta(content_fixture):
-    assert flow_prompt_version(GenerationPolicy(websearch_flow="v7")) == "websearch-v7"
+def test_multi_turn_version_and_audit_meta(content_fixture):
+    assert prompt_version_for(GenerationPolicy()) == "websearch-v7"
     _seed_library_v7()
     calls: list[dict] = []
     pages = [_page("示例电影", "《示例电影》获第58届金马奖最佳影片。")]
     audit, llm = {}, _AgentLLM()
     out = _produce_v7(content_fixture, _routing_transport(pages, calls=calls),
                       llm, audit=audit)
-    assert audit["flow"] == "v7" and audit["prompt_version"] == "websearch-v7"
+    assert audit["strategy"] == "multi_turn"
+    assert audit["tools"] == ["bocha", "douban"]
+    assert audit["prompt_version"] == "websearch-v7"
     assert out
 
 
@@ -281,7 +287,7 @@ def test_v7_tool_loop_executes_and_backfills(content_fixture):
 
 
 def test_v7_baidu_tool_executable(content_fixture):
-    """供应商二选一：policy.search_provider="baidu" 时模型调
+    """供应商二选一：policy.search_tools=["baidu"] 时模型调
     baidu_search 走百度腿（references 形状归一）。"""
     _seed_library_v7()
 
@@ -306,8 +312,7 @@ def test_v7_baidu_tool_executable(content_fixture):
     out = _produce_v7(content_fixture,
                       _routing_transport(references=references, calls=calls),
                       llm, policy=GenerationPolicy(dir_ids=["dir_award"],
-                                                   websearch_flow="v7",
-                                                   search_provider="baidu"),
+                                                   search_tools=["baidu"]),
                       audit=audit)
     baidu_calls = [c for c in calls if "baidubce.com" in c["url"]]
     assert len(baidu_calls) == 1
@@ -320,9 +325,9 @@ def test_v7_baidu_tool_executable(content_fixture):
 
 
 def test_v7_multi_provider_tool_loop(content_fixture):
-    """多选口径端到端：policy.search_providers 列表逐家下发，模型可调
+    """多选口径端到端：policy.search_tools 列表逐家下发，模型可调
     列表里任意一家的工具（本用例调 wikipedia_search 走维基腿）；
-    未勾 douban → 工具表无 douban_awards；audit 留痕 providers 列表。"""
+    未勾 douban → 工具表无 douban_awards；audit 留痕 tools 列表。"""
     _seed_library_v7()
 
     class _WikiFirstLLM(_AgentLLM):
@@ -353,9 +358,8 @@ def test_v7_multi_provider_tool_loop(content_fixture):
     audit, llm = {}, _WikiFirstLLM()
     out = _produce_v7(
         content_fixture, wiki_transport, llm,
-        policy=GenerationPolicy(dir_ids=["dir_award"], websearch_flow="v7",
-                                search_provider="bocha",
-                                search_providers=["bocha", "wikipedia"]),
+        policy=GenerationPolicy(dir_ids=["dir_award"],
+                                search_tools=["bocha", "wikipedia"]),
         audit=audit)
     # 维基腿命中（form-encoded 参数透传：gsrsearch 为 percent-encode 值）
     assert len(calls) == 1
@@ -365,9 +369,9 @@ def test_v7_multi_provider_tool_loop(content_fixture):
     award = audit["directories"][0]
     assert award["tool_rounds"][0]["tool"] == "wikipedia_search"
     assert award["tool_rounds"][0]["hit_count"] == 1
-    # audit 留痕：providers 列表（多选 join 口径）
-    assert audit["providers"] == ["bocha", "wikipedia"]
-    assert audit["provider"] == "bocha、wikipedia"
+    # audit 留痕：tools 列表（勾选口径）
+    assert audit["tools"] == ["bocha", "wikipedia"]
+    assert audit["strategy"] == "multi_turn"
     assert out
 
 
@@ -395,7 +399,7 @@ def test_v7_force_finalize_at_round_cap(content_fixture):
     audit, llm = {}, _AlwaysToolLLM()
     out = _produce_v7(content_fixture,
                       _routing_transport(pages, calls=calls), llm,
-                      policy=GenerationPolicy(dir_ids=["dir_award"], websearch_flow="v7"),
+                      policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
     award = audit["directories"][0]
     assert award["tool_round_count"] == MAX_TOOL_ROUNDS_V7
@@ -432,7 +436,7 @@ def test_v7_parse_retry_with_hint(content_fixture):
     audit, llm = {}, _BadFinalLLM()
     out = _produce_v7(content_fixture,
                       _routing_transport(pages, calls=calls), llm,
-                      policy=GenerationPolicy(dir_ids=["dir_award"], websearch_flow="v7"),
+                      policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
     award = audit["directories"][0]
     assert award["parse_retried"] is True
@@ -479,8 +483,7 @@ def test_v7_citation_retry_recovers_dropped_row(content_fixture):
     audit, llm = {}, _NoCiteFinalLLM()
     out = _produce_v7(content_fixture,
                       _routing_transport(pages, calls=calls), llm,
-                      policy=GenerationPolicy(dir_ids=["dir_source"],
-                                               websearch_flow="v7"),
+                      policy=GenerationPolicy(dir_ids=["dir_source"]),
                       audit=audit)
     source = audit["directories"][0]
     assert source["citation_retried"] is True
@@ -516,8 +519,7 @@ def test_v7_citation_retry_not_triggered_without_citation_drops(
     audit, llm = {}, _CountingLLM()
     _produce_v7(content_fixture,
                 _routing_transport(pages, calls=calls), llm,
-                policy=GenerationPolicy(dir_ids=["dir_award"],
-                                         websearch_flow="v7"),
+                policy=GenerationPolicy(dir_ids=["dir_award"]),
                 audit=audit)
     assert "citation_retried" not in audit["directories"][0]
     assert llm.final_count == 1  # 只有首次交稿，无补救调用
@@ -593,8 +595,7 @@ def test_v7_no_tools_configured_skips(content_fixture):
     calls, audit, llm = [], {}, _AgentLLM()
     out = _produce_v7(content_fixture, _routing_transport(calls=calls), llm,
                       policy=GenerationPolicy(dir_ids=["dir_award"],
-                                              websearch_flow="v7",
-                                              search_provider="baidu"),
+                                              search_tools=["baidu"]),
                       audit=audit,
                       settings=Settings(bocha_search_api_key="bocha-key",
                                         baidu_search_api_key="",
@@ -697,7 +698,7 @@ def test_v7_cross_round_hit_numbering(content_fixture):
 
     audit, llm = {}, _TwoRoundLLM()
     out = _produce_v7(content_fixture, routing, llm,
-                      policy=GenerationPolicy(dir_ids=["dir_award"], websearch_flow="v7"),
+                      policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
     # 第二轮回填的 role=tool 消息：新命中编号 [2]（接续第一轮的 [1]）
     finalize_turn = llm.turns[-1]
@@ -746,7 +747,7 @@ def test_v7_dedup_across_rounds(content_fixture):
 
     audit, llm = {}, _RepeatQueryLLM()
     out = _produce_v7(content_fixture, routing, llm,
-                      policy=GenerationPolicy(dir_ids=["dir_award"], websearch_flow="v7"),
+                      policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
     award = audit["directories"][0]
     assert [h["url"] for h in award["hits"]] == ["https://e.test/only"]
@@ -784,7 +785,7 @@ def test_v7_tool_error_feedback_not_fatal(content_fixture):
 
     audit, llm = {}, _BadArgsLLM()
     out = _produce_v7(content_fixture, routing, llm,
-                      policy=GenerationPolicy(dir_ids=["dir_award"], websearch_flow="v7"),
+                      policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
     # 错误回执进 role=tool（无网络请求发出）
     assert calls == []
@@ -816,7 +817,7 @@ def test_v7_unknown_tool_feedback(content_fixture):
     calls: list[dict] = []
     audit, llm = {}, _UnknownToolLLM()
     out = _produce_v7(content_fixture, _routing_transport(calls=calls), llm,
-                      policy=GenerationPolicy(dir_ids=["dir_award"], websearch_flow="v7"),
+                      policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
     assert calls == []
     award = audit["directories"][0]
@@ -827,11 +828,10 @@ def test_v7_unknown_tool_feedback(content_fixture):
 
 
 def test_v7_client_swaps_to_function_calling_client():
-    """v7 换装：镜像主 LLM 参数 + 选中供应商的工具 schema（单选/多选）+
+    """多轮调用换装：镜像主 LLM 参数 + 有效工具集的工具 schema +
     tool_choice="auto" + 不设 max_tokens + inflight_sem 继承（llm 须为
     真实 OpenAIClient——生产链 produce 收到的恒是 make_llm_client 产物，
-    其余替身原样复用）。豆瓣获奖页 schema 随开关并列下发（默认开），
-    多选口径改为按勾选+开关双门控。"""
+    其余替身原样复用）。豆瓣获奖页 schema 按工具集勾选+开关双门控。"""
     from types import SimpleNamespace
 
     from tagplatform.capabilities.llm import OpenAIClient
@@ -844,8 +844,8 @@ def test_v7_client_swaps_to_function_calling_client():
         _env_file=None)
     inflight = __import__("threading").BoundedSemaphore(4)
     llm = OpenAIClient(model="shared", inflight_sem=inflight)
-    swapped = WebSearchProducer()._client(settings, llm, flow="v7",
-                                          provider="bocha")
+    swapped = WebSearchProducer()._client(settings, llm, "multi_turn",
+                                          ("bocha", "douban"))
     assert isinstance(swapped, OpenAIClient)
     assert swapped is not llm
     assert swapped.model == "Qwen3.8-27B"
@@ -856,60 +856,61 @@ def test_v7_client_swaps_to_function_calling_client():
     assert swapped.max_tokens is None
     assert swapped.inflight_sem is inflight
     assert swapped.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
-    # 选中 baidu → baidu schema + 豆瓣腿（单选口径不双开供应商）
-    swapped_baidu = WebSearchProducer()._client(settings, llm, flow="v7",
-                                                provider="baidu")
+    # 工具集 baidu+douban → baidu schema + 豆瓣腿
+    swapped_baidu = WebSearchProducer()._client(settings, llm, "multi_turn",
+                                                ("baidu", "douban"))
     assert swapped_baidu.tools == [BAIDU_SEARCH_TOOL_SCHEMA,
                                     DOUBAN_AWARDS_TOOL_SCHEMA]
-    # 豆瓣腿关闭 → 仅供应商 schema
+    # 豆瓣腿关闭（工具集不含 douban）→ 仅搜索 schema
     no_douban = WebSearchProducer()._client(
         Settings(bocha_search_api_key="bocha-key",
                  bocha_search_mode="web", douban_awards_enabled=False,
-                 _env_file=None), llm, flow="v7", provider="bocha")
+                 _env_file=None), llm, "multi_turn", ("bocha",))
     assert no_douban.tools == [BOCHA_SEARCH_TOOL_SCHEMA]
-    # wikipedia 有 v7 schema（多选口径）→ 下发 wikipedia schema
-    wiki = WebSearchProducer()._client(settings, llm, flow="v7",
-                                        provider="wikipedia")
+    # wikipedia 有 v7 schema → 下发 wikipedia schema
+    wiki = WebSearchProducer()._client(settings, llm, "multi_turn",
+                                        ("wikipedia", "douban"))
     assert wiki is not llm
     assert wiki.tools == [WIKIPEDIA_SEARCH_TOOL_SCHEMA,
                           DOUBAN_AWARDS_TOOL_SCHEMA]
-    # 非所有供应商 key 缺失时仍下发（多选：bocha key 缺失 → wikipedia 仍下发）
+    # 非 bocha key 缺失时仍下发（bocha key 缺失 → wikipedia 仍下发）
     no_bocha_key = Settings(
         bocha_search_api_key="", bocha_search_mode="web",
         baidu_search_api_key="baidu-key",
         douban_awards_enabled=False, _env_file=None)
     mixed = WebSearchProducer()._client(
-        no_bocha_key, llm, flow="v7", providers=["bocha", "wikipedia"])
+        no_bocha_key, llm, "multi_turn", ("bocha", "wikipedia"))
     assert mixed is not llm
     assert mixed.tools == [WIKIPEDIA_SEARCH_TOOL_SCHEMA]
-    # 多选组合：bocha+baidu+wikipedia schema 并列下发（未勾 douban → 不带豆瓣）
+    # 三工具并列：bocha+baidu+wikipedia schema 并列下发（未勾 douban → 不带豆瓣）
     multi = WebSearchProducer()._client(
-        settings, llm, flow="v7", providers=["bocha", "baidu", "wikipedia"])
+        settings, llm, "multi_turn",
+        ("bocha", "baidu", "wikipedia"))
     assert multi is not llm
     assert multi.tools == [BOCHA_SEARCH_TOOL_SCHEMA,
                            BAIDU_SEARCH_TOOL_SCHEMA,
                            WIKIPEDIA_SEARCH_TOOL_SCHEMA]
-    # 多选勾了 douban（开关开）→ 豆瓣 schema 追加
+    # 勾了 douban（开关开）→ 豆瓣 schema 追加
     multi_douban = WebSearchProducer()._client(
-        settings, llm, flow="v7",
-        providers=["bocha", "douban"])
+        settings, llm, "multi_turn", ("bocha", "douban"))
     assert multi_douban.tools == [BOCHA_SEARCH_TOOL_SCHEMA,
                                   DOUBAN_AWARDS_TOOL_SCHEMA]
-    # 多选勾了 douban 但开关关 → 硬禁用（豆瓣 schema 不下发）
+    # 勾了 douban 但开关关 → 硬禁用（豆瓣 schema 不下发）
     multi_douban_off = WebSearchProducer()._client(
         Settings(bocha_search_api_key="bocha-key", bocha_search_mode="web",
                  douban_awards_enabled=False, _env_file=None),
-        llm, flow="v7", providers=["bocha", "douban"])
+        llm, "multi_turn", ("bocha", "douban"))
     assert multi_douban_off.tools == [BOCHA_SEARCH_TOOL_SCHEMA]
-    # 多选全无 schema（key 全缺失且未勾豆瓣）→ 原样复用（不下发工具）
+    # 全无可用 schema（key 全缺失且豆瓣关）→ 原样复用（不下发工具）
     empty = WebSearchProducer()._client(
         Settings(bocha_search_api_key="", baidu_search_api_key="",
                  douban_awards_enabled=False, _env_file=None),
-        llm, flow="v7", providers=["bocha", "baidu"])
+        llm, "multi_turn", ("bocha", "baidu"))
     assert empty is llm
     # 非 OpenAIClient 替身（自带 v7 工具循环语义）→ 原样复用
     plain = SimpleNamespace(model="stub")
-    assert WebSearchProducer()._client(settings, plain, flow="v7") is plain
+    assert WebSearchProducer()._client(settings, plain, "multi_turn",
+                                       ("bocha", "douban")) is plain
 
 
 def test_v7_client_reuses_llm_for_mock_and_zero_network():
@@ -920,83 +921,98 @@ def test_v7_client_reuses_llm_for_mock_and_zero_network():
     mock_llm = SimpleNamespace()
     assert producer._client(
         Settings(use_mock_llm=True, bocha_search_api_key="k",
-                 _env_file=None), mock_llm, flow="v7") is mock_llm
+                 _env_file=None), mock_llm, "multi_turn",
+        ("bocha", "douban")) is mock_llm
     zero_net = SimpleNamespace(zero_network=True)
     assert producer._client(
         Settings(bocha_search_api_key="k", _env_file=None),
-        zero_net, flow="v7") is zero_net
+        zero_net, "multi_turn", ("bocha", "douban")) is zero_net
 
 
-def test_v7_tools_single_provider_registration():
-    """工具表按选中供应商注册：`_v7_tools` 只注册 policy.search_provider
-    选中的一家（bocha 选中时 bocha key 缺失 → 搜索腿空，即使 baidu key 在
-    也不回退；baidu 同理）。wikipedia 免密钥 → 有 v7 工具（mediawiki）。
-    豆瓣获奖页腿随开关恒注册（默认开，与供应商选择正交）。"""
+def test_v7_tools_tool_set_registration():
+    """工具表按有效工具集注册：`_v7_tools` 只注册工具集里的工具（bocha
+    选中时 bocha key 缺失 → 搜索腿空，即使 baidu key 在也不回退）。
+    wikipedia 免密钥 → 有 v7 工具（mediawiki）。豆瓣按勾选+开关双门控。"""
     producer = WebSearchProducer()
     both_keys = Settings(bocha_search_api_key="bocha-key",
                          bocha_search_mode="web",
                          baidu_search_api_key="baidu-key", _env_file=None)
-    # bocha 选中 → bocha_search + douban_awards
-    assert list(producer._v7_tools(both_keys, "bocha")) == [
+    # bocha+douban → bocha_search + douban_awards
+    assert list(producer._v7_tools(both_keys, ("bocha", "douban"))) == [
         "bocha_search", "douban_awards"]
-    # baidu 选中 → baidu_search + douban_awards
-    assert list(producer._v7_tools(both_keys, "baidu")) == [
+    # baidu+douban → baidu_search + douban_awards
+    assert list(producer._v7_tools(both_keys, ("baidu", "douban"))) == [
         "baidu_search", "douban_awards"]
     # 选中家 key 缺失 → 只剩豆瓣腿（另一家 key 在也不回退）
     no_bocha = producer._v7_tools(
         Settings(bocha_search_api_key="", baidu_search_api_key="baidu-key",
-                 _env_file=None), "bocha")
+                 _env_file=None), ("bocha", "douban"))
     assert list(no_bocha) == ["douban_awards"]
     no_baidu = producer._v7_tools(
         Settings(bocha_search_api_key="bocha-key", baidu_search_api_key="",
-                 bocha_search_mode="web", _env_file=None), "baidu")
+                 bocha_search_mode="web", _env_file=None), ("baidu", "douban"))
     assert list(no_baidu) == ["douban_awards"]
-    # 豆瓣腿关闭 → 仅供应商工具（回到 2026-12-23 行为）
+    # 豆瓣腿关闭（开关关）→ 仅搜索工具
     assert list(producer._v7_tools(
         Settings(bocha_search_api_key="bocha-key",
                  baidu_search_api_key="", bocha_search_mode="web",
                  douban_awards_enabled=False,
-                 _env_file=None), "bocha")) == ["bocha_search"]
+                 _env_file=None), ("bocha", "douban"))) == ["bocha_search"]
     # wikipedia 免密钥 → wikipedia_search + douban_awards
-    wiki_tools = producer._v7_tools(both_keys, "wikipedia")
+    wiki_tools = producer._v7_tools(both_keys, ("wikipedia", "douban"))
     assert list(wiki_tools) == ["wikipedia_search", "douban_awards"]
     assert wiki_tools["wikipedia_search"].name == "mediawiki_search"
 
 
-def test_v7_tools_multi_provider_registration():
-    """多选口径：providers 列表逐家注册（bocha+baidu+wikipedia 并列），
-    豆瓣按勾选+开关双门控——未勾选不注册（显式多选 run 不默认带豆瓣）；
+def test_v7_default_tools_skip_douban_when_disabled():
+    """多轮调用默认工具集（bocha+douban）在豆瓣开关关闭时只注册 bocha。"""
+    settings = Settings(bocha_search_api_key="bocha-key", _env_file=None,
+                        douban_awards_enabled=False)
+    producer = WebSearchProducer(settings=settings)
+    tools = producer._v7_tools(settings, effective_search_tools("multi_turn", None))
+    assert set(tools) == {"bocha_search"}
+
+
+def test_v7_unknown_strategy_raises(content_fixture):
+    """策略不在词表 → produce 入口抛 ValueError（未知的联网搜索策略）。"""
+    _seed_library_v7()
+    with pytest.raises(ValueError, match="未知的联网搜索策略"):
+        _produce_v7(content_fixture, _routing_transport(calls=[]), _AgentLLM(),
+                    GenerationPolicy(websearch_strategy="v7"))
+
+
+def test_v7_tools_multi_tool_registration():
+    """多工具并列：工具集逐家注册（bocha+baidu+wikipedia），
+    豆瓣按勾选+开关双门控——未勾选不注册；
     单家 key 缺失只影响该家（其余家照常注册）。"""
     producer = WebSearchProducer()
     both_keys = Settings(bocha_search_api_key="bocha-key",
                          bocha_search_mode="web",
                          baidu_search_api_key="baidu-key",
                          _env_file=None)
-    # bocha+baidu+wikipedia 多选 → 三家并列，未勾 douban → 不带豆瓣
-    tools = producer._v7_tools(both_keys, providers=[
-        "bocha", "baidu", "wikipedia"])
+    # bocha+baidu+wikipedia 三工具 → 三家并列，未勾 douban → 不带豆瓣
+    tools = producer._v7_tools(both_keys, ("bocha", "baidu", "wikipedia"))
     assert list(tools) == ["bocha_search", "baidu_search", "wikipedia_search"]
     # 勾 douban（开关默认开）→ douban_awards 注册
-    tools_douban = producer._v7_tools(both_keys, providers=[
-        "bocha", "douban"])
+    tools_douban = producer._v7_tools(both_keys, ("bocha", "douban"))
     assert list(tools_douban) == ["bocha_search", "douban_awards"]
     # 勾 douban 但开关关 → 硬禁用
     tools_douban_off = producer._v7_tools(
         Settings(bocha_search_api_key="bocha-key", bocha_search_mode="web",
                  douban_awards_enabled=False, _env_file=None),
-        providers=["bocha", "douban"])
+        ("bocha", "douban"))
     assert list(tools_douban_off) == ["bocha_search"]
     # 单家 key 缺失 → 该家跳过、其余家照常
     tools_partial = producer._v7_tools(
         Settings(bocha_search_api_key="", bocha_search_mode="web",
                  baidu_search_api_key="baidu-key", _env_file=None),
-        providers=["bocha", "baidu", "wikipedia"])
+        ("bocha", "baidu", "wikipedia"))
     assert list(tools_partial) == ["baidu_search", "wikipedia_search"]
-    # 未知供应商 → 留痕不注册（ValueError 被捕获）
-    tools_unknown = producer._v7_tools(both_keys, providers=["xprovider"])
+    # 未知工具 → 留痕不注册（ValueError 被捕获）
+    tools_unknown = producer._v7_tools(both_keys, ("xprovider",))
     assert list(tools_unknown) == []
-    # 纯 wikipedia 多选 → 只有 wikipedia_search
-    tools_wiki_only = producer._v7_tools(both_keys, providers=["wikipedia"])
+    # 纯 wikipedia → 只有 wikipedia_search
+    tools_wiki_only = producer._v7_tools(both_keys, ("wikipedia",))
     assert list(tools_wiki_only) == ["wikipedia_search"]
 
 
@@ -1008,7 +1024,7 @@ def test_v7_site_include_defaults(content_fixture):
     pages = [_page("示例电影", "《示例电影》获第58届金马奖最佳影片。")]
     audit, llm = {}, _AgentLLM()
     _produce_v7(content_fixture, _routing_transport(pages, calls=calls), llm,
-                policy=GenerationPolicy(dir_ids=["dir_award"], websearch_flow="v7"), audit=audit,
+                policy=GenerationPolicy(dir_ids=["dir_award"]), audit=audit,
                 settings=Settings(
                     bocha_search_api_key="bocha-key", bocha_search_mode="web",
                     baidu_search_api_key="baidu-key",
@@ -1080,8 +1096,7 @@ def test_v7_douban_awards_fetch_error_feedback(content_fixture, monkeypatch):
     audit, llm = {}, _DoubanFirstLLM()
     out = _produce_v7(content_fixture,
                       _routing_transport(pages, calls=calls), llm,
-                      policy=GenerationPolicy(dir_ids=["dir_award"],
-                                               websearch_flow="v7"),
+                      policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
     award = audit["directories"][0]
     douban_rounds = [r for r in award["tool_rounds"]
@@ -1107,8 +1122,7 @@ def test_v7_douban_awards_fetch_injected(content_fixture, monkeypatch):
     audit, llm = {}, _DoubanFirstLLM()
     out = _produce_v7(content_fixture,
                       _routing_transport(calls=calls), llm,
-                      policy=GenerationPolicy(dir_ids=["dir_award"],
-                                               websearch_flow="v7"),
+                      policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
     award = audit["directories"][0]
     douban_rounds = [r for r in award["tool_rounds"]
@@ -1141,8 +1155,7 @@ def test_v7_douban_awards_query_key_tolerated(content_fixture, monkeypatch):
     audit, llm = {}, _DoubanFirstLLM(arguments_key="query")
     out = _produce_v7(content_fixture,
                       _routing_transport(calls=calls), llm,
-                      policy=GenerationPolicy(dir_ids=["dir_award"],
-                                               websearch_flow="v7"),
+                      policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit)
     award = audit["directories"][0]
     douban_rounds = [r for r in award["tool_rounds"]
@@ -1160,8 +1173,7 @@ def test_v7_douban_awards_disabled_by_settings(content_fixture):
     calls: list[dict] = []
     audit, llm = {}, _DoubanFirstLLM()
     out = _produce_v7(content_fixture, _routing_transport(calls=calls), llm,
-                      policy=GenerationPolicy(dir_ids=["dir_award"],
-                                              websearch_flow="v7"),
+                      policy=GenerationPolicy(dir_ids=["dir_award"]),
                       audit=audit,
                       settings=Settings(
                           bocha_search_api_key="bocha-key",
@@ -1248,8 +1260,7 @@ def _produce_v7_real_client(content, llm_transport, *, audit=None,
         GenerationSpec(
             task_id="t-ws-v7-strip", asset_id=content.asset.asset_id,
             content=content,
-            policy=GenerationPolicy(dir_ids=["dir_award"],
-                                     websearch_flow="v7"),
+            policy=GenerationPolicy(dir_ids=["dir_award"]),
             prompt_text="", run_id="ws-v7-strip",
             library=try_load_library()),
         llm, MOCK_EMBEDDER, audit_out=audit)

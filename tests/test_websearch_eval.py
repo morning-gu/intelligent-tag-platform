@@ -18,8 +18,8 @@ gt/websearch.csv（movieId,dirName,tagName）。本测试无评审替身——�
 4. 跨服务合计 cap（eval-concurrent 2026-12，closed/open/websearch 全
    形态）：对端 probe 活跃计数计入 eval_max_active_runs——互斥语义退役
    为合计（cap=1 即互斥）；多活跃 run 并行起跑、终态清集合不虚占位；
-5. 起跑校验序（数据集/gt 联网格式 → 真值目录在库 → 选片 → 并发 → 库
-   就绪 → busy/上限）；
+5. 起跑校验序（数据集/gt 联网格式 → 真值目录在库 → 选片 → 并发 → 策略
+   /工具组合 → 库就绪 → busy/上限）；
 6. delete 路径守卫（`.`/嵌套段/越界按不存在，绝不 rmtree 输出根）；
 7. cancel 契约：在途片跑完、结果保留、status=cancelled；
 8. history 指标三键（precision / recall / f1）由
@@ -324,6 +324,45 @@ def test_start_validation_order(websearch_setup):
     assert svc.active_run_ids() == ()
 
 
+def test_start_rejects_two_tools_for_fixed(websearch_setup):
+    """固定调用策略只允许一个工具：两个工具 → EvalValidationError。"""
+    from tagplatform.services.generation.base import GenerationPolicy
+
+    svc, _ = websearch_setup()
+    with pytest.raises(EvalValidationError,
+                       match="固定调用策略只能选择一个工具"):
+        svc.start("websearch", {"mode": "all"}, library=try_load_library(),
+                  policy=GenerationPolicy(websearch_strategy="fixed",
+                                          search_tools=["bocha", "baidu"]))
+    assert svc.active_run_ids() == ()
+
+
+def test_start_rejects_douban_for_fixed(websearch_setup):
+    """douban 不在固定调用策略的工具词表 → EvalValidationError。"""
+    from tagplatform.services.generation.base import GenerationPolicy
+
+    svc, _ = websearch_setup()
+    with pytest.raises(EvalValidationError, match="不能用于固定调用策略"):
+        svc.start("websearch", {"mode": "all"}, library=try_load_library(),
+                  policy=GenerationPolicy(websearch_strategy="fixed",
+                                          search_tools=["douban"]))
+    assert svc.active_run_ids() == ()
+
+
+def test_start_rejects_empty_tools_for_multi_turn(websearch_setup):
+    """多轮调用策略显式传空工具列表 → EvalValidationError（None=默认集
+    合法，空列表是显式拒绝）。"""
+    from tagplatform.services.generation.base import GenerationPolicy
+
+    svc, _ = websearch_setup()
+    with pytest.raises(EvalValidationError,
+                       match="多轮调用策略至少选择一个工具"):
+        svc.start("websearch", {"mode": "all"}, library=try_load_library(),
+                  policy=GenerationPolicy(websearch_strategy="multi_turn",
+                                          search_tools=[]))
+    assert svc.active_run_ids() == ()
+
+
 # ---------------------------------------------------------------- 三路径输入（数据层重构 Task 10）
 
 
@@ -561,11 +600,12 @@ def test_run_completes_writes_directory_rows_and_metrics(websearch_setup):
     assert all(entry["n_tags"] == 1 and entry["n_dropped"] == 0
                for e in entries for entry in e["directories"])
 
-    # meta 口径快照（新格式真值 + 流程版本按 policy 取，不读 producer 类属性）
+    # meta 口径快照（新格式真值 + 策略/工具按 policy 取，不读 producer 类属性）
     meta = _read_meta(svc, run_id)
     assert meta["dataset"]["id"] == "websearch"
     assert meta["prompt"] == {"mode": "websearch", "version": "websearch-v7",
-                              "flow": "v7"}
+                              "strategy": "multi_turn",
+                              "tools": ["bocha", "douban"]}
     assert meta["gt"]["directories"] == ["获奖情况/荣誉", "素材来源"]
     assert meta["gt"]["tags"]["tt0000001"] == {
         "获奖情况/荣誉": ["第33届中国电影金鸡奖最佳故事片奖"],
@@ -582,7 +622,8 @@ def test_run_completes_writes_directory_rows_and_metrics(websearch_setup):
     assert meta["concurrency"] == DEFAULT_CONCURRENCY
     assert (meta["status"], meta["done"], meta["total"],
             meta["failed"]) == ("succeeded", 2, 2, 0)
-    assert meta["policy"]["search_provider"] == "bocha"
+    assert meta["policy"]["websearch_strategy"] == "multi_turn"
+    assert meta["policy"]["search_tools"] is None
 
     # producer 收到正确的 task/run_id 形态（无 session 形参——Task 4）
     assert {c["asset_id"] for c in fake.calls} == {"tt0000001", "tt0000002"}
@@ -664,15 +705,16 @@ def test_zero_output_movie_synthesizes_empty_directory_entries(websearch_setup):
     assert report["summary"]["recall"] == 0.0
 
 
-def test_zero_output_v5_run_has_no_flow_keys(websearch_setup):
-    """v5 run 的合成零产出条目不带流程专属键——漏斗按 tool_rounds 键
-    判口径，不得被合成条目误开（旧流程行为不变）。"""
+def test_zero_output_fixed_run_has_no_flow_keys(websearch_setup):
+    """固定调用 run 的合成零产出条目不带多轮专属键——漏斗按 tool_rounds
+    键判口径，不得被合成条目误开（固定调用行为不变）。"""
     from tagplatform.services.generation.base import GenerationPolicy
 
     svc, _ = websearch_setup(producer=_EarlyReturnProducer())
     run_id = svc.start("websearch", {"mode": "all"},
                        library=try_load_library(),
-                       policy=GenerationPolicy(websearch_flow="v5"), wait=True)
+                       policy=GenerationPolicy(websearch_strategy="fixed"),
+                       wait=True)
     row = _raw_rows(svc, run_id)[0]
     assert [entry["dir_name"] for entry in row["directories"]] == \
         ["获奖情况/荣誉", "素材来源"]
@@ -683,16 +725,13 @@ def test_zero_output_v5_run_has_no_flow_keys(websearch_setup):
     assert report["funnel"] is None
 
 
-def test_zero_output_v7_run_synthesizes_v7_keys(websearch_setup):
-    """v7 run 的合成零产出条目带 v7 专属键（tool_rounds 空、
-    tool_round_count 0、elapsed_ms None）且不带关键字来源键——漏斗按
-    tool_rounds 键判口径能开。"""
-    from tagplatform.services.generation.base import GenerationPolicy
-
+def test_zero_output_multi_turn_run_synthesizes_agent_keys(websearch_setup):
+    """多轮调用 run 的合成零产出条目带智能体专属键（tool_rounds 空、
+    tool_round_count 0、elapsed_ms None）——漏斗按 tool_rounds 键判口径
+    能开。"""
     svc, _ = websearch_setup(producer=_EarlyReturnProducer())
     run_id = svc.start("websearch", {"mode": "all"},
-                       library=try_load_library(),
-                       policy=GenerationPolicy(websearch_flow="v7"), wait=True)
+                       library=try_load_library(), wait=True)
     row = _raw_rows(svc, run_id)[0]
     for entry in row["directories"]:
         assert entry["tool_rounds"] == [] and entry["tool_round_count"] == 0
@@ -1045,71 +1084,80 @@ def test_history_empty_when_root_missing(tmp_path):
     assert svc.history() == []
 
 
-def test_policy_search_provider_flows_to_meta(websearch_setup):
-    """policy.search_provider 覆盖进 meta 与报告 calibre（bocha → baidu）。"""
+def test_policy_search_tools_flow_to_meta_and_calibre(websearch_setup):
+    """policy.search_tools 覆盖进 meta 留痕与报告 calibre 的 tools
+    join 串（固定调用单工具：bocha → baidu）。"""
     from tagplatform.services.generation.base import GenerationPolicy
 
     svc, _ = websearch_setup()
     run_id = svc.start("websearch", {"mode": "all"},
                        library=try_load_library(),
                        wait=True, policy=GenerationPolicy(
-                           search_provider="baidu"))
+                           websearch_strategy="fixed",
+                           search_tools=["baidu"]))
     meta = _read_meta(svc, run_id)
-    assert meta["policy"]["search_provider"] == "baidu"
+    assert meta["policy"]["websearch_strategy"] == "fixed"
+    assert meta["policy"]["search_tools"] == ["baidu"]
     report = json.loads((_run_dir(svc, run_id) / "report.json")
                        .read_text(encoding="utf-8"))
-    assert report["calibre"]["search_provider"] == "baidu"
+    assert report["calibre"]["strategy"] == "fixed"
+    assert report["calibre"]["tools"] == "baidu"
 
 
-def test_policy_search_providers_flows_to_meta_and_calibre(websearch_setup):
-    """多选口径：policy.search_providers 列表落 meta 留痕，报告 calibre
-    的 search_provider 归一为 join 串（如「bocha、baidu」）。"""
+def test_policy_multi_tools_flow_to_meta_and_calibre(websearch_setup):
+    """多轮调用多工具：policy.search_tools 列表落 meta 留痕，报告
+    calibre 的 tools 归一为 join 串（如「bocha、baidu」）。"""
     from tagplatform.services.generation.base import GenerationPolicy
 
     svc, _ = websearch_setup()
     run_id = svc.start("websearch", {"mode": "all"},
                        library=try_load_library(),
                        wait=True, policy=GenerationPolicy(
-                           search_provider="bocha",
-                           search_providers=["bocha", "baidu"],
-                           websearch_flow="v7"))
+                           search_tools=["bocha", "baidu"]))
     meta = _read_meta(svc, run_id)
-    assert meta["policy"]["search_providers"] == ["bocha", "baidu"]
-    assert meta["policy"]["search_provider"] == "bocha"
+    assert meta["policy"]["search_tools"] == ["bocha", "baidu"]
     report = json.loads((_run_dir(svc, run_id) / "report.json")
                        .read_text(encoding="utf-8"))
-    assert report["calibre"]["search_provider"] == "bocha、baidu"
+    assert report["calibre"]["strategy"] == "multi_turn"
+    assert report["calibre"]["tools"] == "bocha、baidu"
 
 
-def test_v5_flow_run_meta_prompt_without_keyword_source(websearch_setup):
-    """旧流程（v5）起跑：meta["prompt"] 记 websearch-v5 / flow=v5（F3）。"""
+def test_fixed_strategy_run_meta_prompt(websearch_setup):
+    """固定调用起跑：meta["prompt"] 记 websearch-v5 / strategy=fixed。"""
     from tagplatform.services.generation.base import GenerationPolicy
 
     svc, _ = websearch_setup()
     run_id = svc.start("websearch", {"mode": "all"},
                        library=try_load_library(), wait=True,
-                       policy=GenerationPolicy(websearch_flow="v5"))
+                       policy=GenerationPolicy(websearch_strategy="fixed"))
     assert svc.get(run_id).status == "succeeded"
     meta = _read_meta(svc, run_id)
     assert meta["prompt"]["version"] == "websearch-v5"
-    assert meta["prompt"]["flow"] == "v5"
+    assert meta["prompt"]["strategy"] == "fixed"
+    assert meta["prompt"]["tools"] == ["bocha"]
 
 
-def test_run_completes_v7_flow_meta_prompt(websearch_setup):
-    """v7 缺省起跑：meta["prompt"] 记 websearch-v7 / flow=v7（检索词由模型
-    自主决定）；报告 calibre 流程行同口径。"""
+def test_run_completes_multi_turn_meta_prompt(websearch_setup):
+    """多轮调用缺省起跑：meta["prompt"] 记 websearch-v7 /
+    strategy=multi_turn + 实际使用的默认工具列表；报告 calibre 策略/工具
+    行同口径。"""
     svc, fake = websearch_setup()
     run_id = svc.start("websearch", {"mode": "all"},
                        library=try_load_library(), wait=True)
     meta = _read_meta(svc, run_id)
     assert meta["prompt"] == {"mode": "websearch", "version": "websearch-v7",
-                              "flow": "v7"}
+                              "strategy": "multi_turn",
+                              "tools": ["bocha", "douban"]}
     report = json.loads((_run_dir(svc, run_id) / "report.json")
                         .read_text(encoding="utf-8"))
-    assert report["calibre"]["flow"] == "v7"
-    assert "keyword_source" not in report["calibre"]
+    assert report["calibre"]["strategy"] == "multi_turn"
+    assert report["calibre"]["tools"] == "bocha、douban"
+    assert set(report["calibre"]) == {"llm_model", "embedding_model",
+                                      "prompt_version", "strategy", "tools",
+                                      "library_version", "dataset_id"}
     md = (_run_dir(svc, run_id) / "report.md").read_text(encoding="utf-8")
-    assert "function calling 智能体" in md
+    assert "策略：多轮调用（模型自主调用工具）" in md
+    assert "工具：bocha、douban" in md
 
 
 # ---------------------------------------------------------------- 失败用例原地重试（eval-retry 2026-12，spec §4.3-§4.6）

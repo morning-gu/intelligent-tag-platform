@@ -2712,18 +2712,17 @@ def test_open_run_applies_same_generation_policy_as_a_production_task(client):
     assert report["summary"]["total_tags"] == 1
     meta = _await_file(client, run_id, "meta.json", base=_OPEN).json()
     # policy 留痕全量 asdict（eval-retry 2026-12 spec §4.1 超集扩键）：
-    # 原 4 键断言不变，新增 GenerationPolicy 缺省键（websearch v6 流程
-    # 开关随 Task 1 契约扩键，缺省即新流程 + 定制关键字）
+    # 原 4 键断言不变，新增 GenerationPolicy 缺省键（联网策略随改名契约
+    # 扩键，缺省即多轮调用 + 工具未指定按策略取默认集）
     assert meta["policy"] == {
         **policy, "min_confidence": 0.7, "allow_new_tags": True,
         # max_tags 未设以 None 留痕（拍板 1：dataclass 默认 None=未设，
         # 开放侧回落现状 10/2，不把缺省当显式值参与 Top-N 派生）
-        "max_tags_per_dir": 0, "max_tags": None, "search_provider": "bocha",
-        "search_providers": None,
+        "max_tags_per_dir": 0, "max_tags": None,
+        "websearch_strategy": "multi_turn", "search_tools": None,
         "target_scopes": None, "catalog_hits_consume_quota": True,
         "web_memes_enabled": None, "web_memes_provider": None,
         "film_references_enabled": False, "film_references_dataset_root": None,
-        "websearch_flow": "v7", "websearch_keyword_source": "custom",
     }
     run_dir = Path(client.app.state.settings.open_eval_output_root) / run_id
     audit = json.loads((run_dir / "audit" / "tt0000001.json").read_text(encoding="utf-8"))
@@ -3134,6 +3133,18 @@ def test_websearch_run_end_to_end(client, monkeypatch):
     # report.json 走专用端点、不进文件白名单
     assert client.get(
         f"{_WEBSEARCH}/runs/{run_id}/files/report.json").status_code == 404
+
+
+def test_websearch_start_rejects_invalid_tools_400(client):
+    """起跑策略校验（编排层 EvalValidationError → 400）：固定调用策略
+    两个工具 → 400，detail 带校验文案，run 不创建。"""
+    _seed_dataset_and_library(client)
+    r = _websearch_start_run(
+        client, policy={"websearch_strategy": "fixed",
+                        "search_tools": ["bocha", "baidu"]})
+    assert r.status_code == 400, r.text
+    assert "固定调用策略只能选择一个工具" in r.json()["detail"]
+    assert client.get(f"{_WEBSEARCH}/runs").json() == []
 
 
 def test_websearch_start_busy_409_cross_service(client, monkeypatch):

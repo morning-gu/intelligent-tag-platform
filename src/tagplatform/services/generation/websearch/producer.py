@@ -29,8 +29,8 @@
 - **新词校验放宽**：长度 ≤ 200、非占位词、去重（不再强制含年份/届次
   数字——写清届次/年份已在 prompt 规则层引导，落库前不再拦截）。
 
-资产级审计 `prompt_version` 取 `flow_prompt_version(policy)`，并新增
-`flow` 字段留痕流程版本。
+资产级审计 `prompt_version` 取 `prompt_version_for(policy)`，并新增
+`strategy`/`tools` 字段留痕策略与工具集。
 
 审计（`audit_out`）：`directories` per-dir 数组（每目录的检索词/命中/
 llm_raw/parse_dropped 等）+ 整资产级 `directory_paths`（目录 id → 路径串，
@@ -102,6 +102,11 @@ from tagplatform.services.generation.websearch.prompts import (
     build_websearch_classify_prompt,
     build_websearch_newword_prompt,
 )
+from tagplatform.services.generation.websearch.strategy import (
+    STRATEGY_MULTI_TURN,
+    WEBSEARCH_STRATEGIES,
+    effective_search_tools,
+)
 from tagplatform.services.generation.websearch.targets import (
     WebSearchDirTarget,
     resolve_targets,
@@ -119,9 +124,9 @@ _MAX_HITS_PER_DIR = 8
 _MAX_HITS_PER_DIR_V6 = 12
 #: 证据卡描述长度上限（审核抽屉里一行内可读）
 _MAX_EVIDENCE_CHARS = 300
-#: v7 各供应商的工具 schema（`_client` 换装下发用）：bocha/baidu/
-#: wikipedia 各自独立 schema，多选时并列下发。与 `_v7_tools` 的注册
-#: 口径同源。豆瓣是独立增益腿（`_V7_DOUBAN_TOOL_SCHEMA`，不占供应商位）。
+#: v7 各工具的 function schema（`_client` 换装下发用）：bocha/baidu/
+#: wikipedia 各自独立 schema，多工具时并列下发。与 `_v7_tools` 的注册
+#: 口径同源。豆瓣是独立增益腿（`_V7_DOUBAN_TOOL_SCHEMA`，不占搜索位）。
 _V7_PROVIDER_TOOL_SCHEMA = {
     "bocha": BOCHA_SEARCH_TOOL_SCHEMA,
     "baidu": BAIDU_SEARCH_TOOL_SCHEMA,
@@ -140,16 +145,17 @@ _CONFIDENCE_WITH_HITS = 1.0
 #: 默认上限不变）
 _NEW_TAG_CAP = 30
 
-__all__ = ["WebSearchProducer", "flow_prompt_version"]
+__all__ = ["WebSearchProducer", "prompt_version_for"]
 
 
-def flow_prompt_version(policy: GenerationPolicy) -> str:
-    """按流程开关取口径版本：v7 记 `websearch-v7`，其余（v5）记 v5 版本。
+def prompt_version_for(policy: GenerationPolicy) -> str:
+    """按策略取口径版本：multi_turn 记 `websearch-v7`，其余（fixed）记
+    v5 版本。
 
     落 generation_task.prompt_version / 审计与评测 meta（历史结果按版本
-    区分口径，v5/v7 的产出形态不同，指标不可混算）。
+    区分口径，fixed/multi_turn 的产出形态不同，指标不可混算）。
     """
-    if policy.websearch_flow == "v7":
+    if policy.websearch_strategy == STRATEGY_MULTI_TURN:
         return WEBSEARCH_V7_PROMPT_VERSION
     return WEBSEARCH_PROMPT_VERSION
 
@@ -259,10 +265,10 @@ class WebSearchProducer:
     mode = "websearch"
     builds_prompt = True
     # 任务级 prompt_version 兜底（tasks/runner.py 起跑时读 producer 类属
-    # 性落 meta）：打标任务恒走 v7（编排层 422 拒绝其他取值），故记默认
-    # 流程的版本号；v5 评测对照的版本随 meta["prompt"] 由评测侧按
-    # flow_prompt_version(policy) 另行落痕。
-    prompt_version = flow_prompt_version(GenerationPolicy())
+    # 性落 meta）：打标任务恒走 multi_turn（编排层 422 拒绝其他取值），故
+    # 记缺省策略的版本号；fixed 评测对照的版本随 meta["prompt"] 由评测侧
+    # 按 prompt_version_for(policy) 另行落痕。
+    prompt_version = prompt_version_for(GenerationPolicy())
 
     def __init__(self, *, search_transport=None,
                  settings: Settings | None = None) -> None:
@@ -273,57 +279,54 @@ class WebSearchProducer:
 
     # ------------------------------------------------------------- 外部依赖
 
-    def _client(self, settings: Settings, llm, flow: str = "",
-                provider: str = "", providers: list[str] | None = None):
-        """按流程换装子客户端：v7 → function calling 客户端，其余复用
-        传入 llm。
+    def _client(self, settings: Settings, llm, strategy: str,
+                tools: tuple[str, ...]):
+        """按策略换装子客户端：multi_turn → function calling 客户端，其余
+        （fixed）复用传入 llm。
 
-        v7（function calling 智能体）：镜像主 LLM 参数构造 OpenAIClient，
-        `tools` = 选中供应商们的 function schema（`providers` 来自
-        `spec.policy.search_providers`，多选并列下发；`provider` 是
-        `spec.policy.search_provider` 的单供应商回落口径——providers
-        未传时只用它，保持打标任务/旧评测零变化）、`tool_choice="auto"`
-        ——何时检索、搜什么由模型自主决定（client._call 在
-        tools+tool_choice 同设时进入 FC 语义，强制不带 response_format）。
-        schema 下发与 `_v7_tools` 注册同口径：选中家 key 缺失时该家
-        schema 不下发——工具表为空时目录在 `_process_directory_v7` 侧
-        跳过留痕，不静默回退另一家。豆瓣获奖页直查（douban）在勾选且
-        `settings.douban_awards_enabled` 开启时与供应商 schema 并列下发。
+        multi_turn（function calling 智能体）：镜像主 LLM 参数构造
+        OpenAIClient，`tools` = 有效工具集（`effective_search_tools` 归一，
+        元素为 bocha/baidu/wikipedia/douban 标识）逐个对应的 function
+        schema（并列下发）、`tool_choice="auto"`——何时检索、搜什么由模型
+        自主决定（client._call 在 tools+tool_choice 同设时进入 FC 语义，
+        强制不带 response_format）。schema 下发与 `_v7_tools` 注册同口径：
+        工具 key 缺失时该家 schema 不下发——工具表为空时目录在
+        `_process_directory_v7` 侧跳过留痕，不静默回退另一家。豆瓣获奖页
+        直查（douban）在工具集勾选且 `settings.douban_awards_enabled`
+        开启时与搜索 schema 并列下发。
 
-        两条路径 mock / zero_network 都复用传入 llm（v7 的 mock 路径由
-        MockLLMClient 的 v7 分支驱动工具循环）。v7 换装只针对真实
+        两条路径 mock / zero_network 都复用传入 llm（multi_turn 的 mock
+        路径由 MockLLMClient 的 v7 分支驱动工具循环）。换装只针对真实
         OpenAIClient——生产链 produce 收到的 llm 恒为 make_llm_client
         产物；其余替身（测试桩自带工具循环语义）原样复用。inflight_sem
         经 getattr 继承，与 open/open_websearch 子客户端同款。
         """
         if settings.use_mock_llm or getattr(llm, "zero_network", False):
             return llm
-        if flow == "v7" and isinstance(llm, OpenAIClient):
-            selected = list(providers) if providers else [provider]
+        if strategy == STRATEGY_MULTI_TURN and isinstance(llm, OpenAIClient):
             schemas = []
-            for p in selected:
-                schema = _V7_PROVIDER_TOOL_SCHEMA.get(p)
+            for tool in tools:
+                schema = _V7_PROVIDER_TOOL_SCHEMA.get(tool)
                 if schema is None:
-                    # douban 不在供应商表（独立增益腿，由勾选+开关门控，
-                    # 拼装在 _v7_tools 侧同口径处理）；未知供应商仅留痕
+                    # douban 不在搜索 schema 表（独立增益腿，由勾选+开关
+                    # 门控，拼装在 _v7_tools 侧同口径处理）；未知工具仅留痕
                     logger.warning(
-                        "联网搜索 v7：供应商 %r 无 function 工具 schema，"
-                        "不下发该家工具", p)
+                        "联网搜索：工具 %r 无 function 工具 schema，"
+                        "不下发该工具", tool)
                     continue
-                if p == "bocha" and not (
+                if tool == "bocha" and not (
                         settings.bocha_search_api_key or "").strip():
                     continue
-                if p == "baidu" and not (
+                if tool == "baidu" and not (
                         settings.baidu_search_api_key or "").strip():
                     continue
                 schemas.append(schema)
-            if settings.douban_awards_enabled and (
-                    "douban" in selected if providers else True):
+            if settings.douban_awards_enabled and "douban" in tools:
                 schemas.append(_V7_DOUBAN_TOOL_SCHEMA)
             if not schemas:
                 logger.warning(
-                    "联网搜索 v7：选中供应商 %s 均无可用 function 工具"
-                    " schema，不下发工具", selected)
+                    "联网搜索：选中工具 %s 均无可用 function 工具 schema，"
+                    "不下发工具", list(tools))
                 return llm
             return OpenAIClient(
                 model=settings.llm_model,
@@ -438,67 +441,60 @@ class WebSearchProducer:
     # ------------------------------------------------- v7 工具执行层
 
     def _v7_tools(self, settings: Settings,
-                  provider: str = "",
-                  providers: list[str] | None = None) -> dict[str, object]:
-        """构造 v7 的 function 工具表（**只注册选中的供应商**：providers
-        多选逐家注册，未传时回落 provider 单家，mode 恒 web；豆瓣获奖页
-        直查为独立增益腿——None 口径按开关恒注册，多选口径按勾选+开关）。
+                  tools: tuple[str, ...]) -> dict[str, object]:
+        """构造多轮调用的 function 工具表（**只注册有效工具集**：逐个注册
+        `tools` 里的工具，mode 恒 web；豆瓣获奖页直查为独立增益腿——按
+        勾选（`"douban" in tools`）与 `settings.douban_awards_enabled`
+        开关双门控）。
 
-        `providers` 来自 `spec.policy.search_providers`（多选并列注册，
-        bocha/baidu/wikipedia/douban 任意组合）；`provider` 是
-        `spec.policy.search_provider` 的单供应商回落（None 口径，与
-        v5 一致）。搜索腿经 `build_web_search_tool` 聚合：主供应商与
-        维基百科双发、维基条目前置（v7 的工具执行层只传
-        query/max_results/include/sites，不传 mode——聚合的 mode 限制不
-        触发；run-21e5 的 Die Hard 2 / Election 两片 10 轮精准检索词全部
-        落空，正是博查单腿漏掉了维基首条「改编自某某小说」的 snippet）。
+        `tools` 来自 `effective_search_tools(policy.websearch_strategy,
+        policy.search_tools)`（有效工具集，bocha/baidu/wikipedia/douban
+        任意组合）。搜索腿经 `build_web_search_tool` 聚合：主供应商与
+        维基百科双发、维基条目前置（工具执行层只传 query/max_results/
+        include/sites，不传 mode——聚合的 mode 限制不触发；run-21e5 的
+        Die Hard 2 / Election 两片 10 轮精准检索词全部落空，正是博查单腿
+        漏掉了维基首条「改编自某某小说」的 snippet）。
         api key 缺失不注册（构造器不校验 key，缺 key 的工具执行必失败
         ——注册只会浪费模型轮次换「未配置 key」的错误回执），**不静默
         回退另一家**：返回空表由 `_process_directory_v7` 跳过目录留痕；
         其余构造失败同样不进表：模型调不到该工具时收到「工具执行失败」
         的 role=tool 回执。
 
-        豆瓣口径按 providers 是否传入分岔：None（旧口径）时
-        `settings.douban_awards_enabled` 开启即恒注册（现状行为，与供应
-        商选择正交）；多选列表时按勾选（`"douban" in providers`）与开关
-        双门控——未勾选不注册（显式多选 run 不默认带豆瓣）。
+        豆瓣双门控：未勾选不注册，勾选但开关关闭同样不注册。
         wikipedia 免密钥（MediaWiki 匿名 API），勾选即注册。
         """
-        tools: dict[str, object] = {}
-        selected = list(providers) if providers else [provider]
-        for p in selected:
+        tools_map: dict[str, object] = {}
+        for tool in tools:
             try:
-                if p == "bocha":
+                if tool == "bocha":
                     if not (settings.bocha_search_api_key or "").strip():
                         raise ValueError("bocha_search_api_key 未配置")
-                    tools["bocha_search"] = build_web_search_tool(
+                    tools_map["bocha_search"] = build_web_search_tool(
                         settings, "bocha",
                         transport=self._search_transport)
-                elif p == "baidu":
+                elif tool == "baidu":
                     if not (settings.baidu_search_api_key or "").strip():
                         raise ValueError("baidu_search_api_key 未配置")
-                    tools["baidu_search"] = build_web_search_tool(
+                    tools_map["baidu_search"] = build_web_search_tool(
                         settings, "baidu",
                         transport=self._search_transport)
-                elif p == "wikipedia":
-                    tools["wikipedia_search"] = make_mediawiki_search_tool(
+                elif tool == "wikipedia":
+                    tools_map["wikipedia_search"] = make_mediawiki_search_tool(
                         proxy=settings.http_proxy,
                         verify_ssl=settings.http_verify_ssl,
                         timeout=settings.http_timeout,
                         transport=self._search_transport)
-                elif p == "douban":
+                elif tool == "douban":
                     if not settings.douban_awards_enabled:
                         continue
-                    tools["douban_awards"] = make_douban_awards_tool()
+                    tools_map["douban_awards"] = make_douban_awards_tool()
                 else:
                     raise ValueError(
-                        f"供应商 {p!r} 无 v7 搜索工具"
+                        f"工具 {tool!r} 无联网搜索 function 工具"
                         "（可选：bocha/baidu/wikipedia/douban）")
             except ValueError as exc:
-                logger.warning("联网搜索 v7：%s，模型无法调用搜索工具", exc)
-        if not providers and settings.douban_awards_enabled:
-            tools["douban_awards"] = make_douban_awards_tool()
-        return tools
+                logger.warning("联网搜索：%s，模型无法调用搜索工具", exc)
+        return tools_map
 
     def _v7_execute_tool(
         self, settings: Settings, tools: dict[str, object],
@@ -724,28 +720,30 @@ class WebSearchProducer:
                 audit_out: dict | None = None) -> list[ProducedTag]:
         """逐目录产出候选标签；trace 接受并忽略（漏斗追踪仅 closed 采集）。
 
-        按 `spec.policy.websearch_flow` 分流：`v5` 走既有代码路径（联网
-        评测对照基线），`v7` 走 function calling 智能体
+        按 `spec.policy.websearch_strategy` 分流：`fixed`（固定调用）走
+        单轮固定检索路径（联网评测对照基线，用工具集第一个工具单发），
+        `multi_turn`（多轮调用）走 function calling 智能体
         （`_process_directory_v7`，检索时机与检索词由模型自主决定）。两
-        流程共享目标解析（都按 `policy.dir_ids` 过滤目录范围）与 per_dir
-        隔离兜底。
+        策略共享目标解析（都按 `policy.dir_ids` 过滤目录范围）与 per_dir
+        隔离兜底。策略不在词表（`WEBSEARCH_STRATEGIES`）→ ValueError。
         """
         settings = self._settings or get_settings()
-        provider = spec.policy.search_provider
-        # 多选口径：policy.search_providers 显式传入时 v7 逐家下发/注册，
-        # v5 取第一家单发（None = 旧单供应商口径，provider 兜底）
-        providers = spec.policy.search_providers or [provider]
-        flow = spec.policy.websearch_flow
-        # 按流程换装子客户端：v7 → function calling 客户端（tools=
-        # 选中供应商们的 schema 列表 + tool_choice="auto"，供应商由
-        # policy.search_providers / search_provider 决定），其余复用传入
+        strategy = spec.policy.websearch_strategy
+        if strategy not in WEBSEARCH_STRATEGIES:
+            raise ValueError(
+                f"未知的联网搜索策略：{strategy!r}"
+                f"（可选：{'、'.join(WEBSEARCH_STRATEGIES)}）")
+        # 有效工具集（None = 按策略取默认集；固定调用取第一个工具单发，
+        # 多轮调用全量下发/注册）
+        tools = effective_search_tools(strategy, spec.policy.search_tools)
+        # 按策略换装子客户端：multi_turn → function calling 客户端（tools
+        # = 有效工具集的 schema 列表 + tool_choice="auto"），其余复用传入
         # llm（mock / 零网络桩在 _client 内原样复用，零行为变化）；下游
         # LLM 调用点签名不动
-        llm = self._client(settings, llm, flow=flow, provider=provider,
-                           providers=spec.policy.search_providers)
+        llm = self._client(settings, llm, strategy=strategy, tools=tools)
         title = (spec.content.asset.title or "").strip()
         if audit_out is not None:
-            self._init_audit(audit_out, spec, providers, title)
+            self._init_audit(audit_out, spec, strategy, tools, title)
         library = spec.library
         if library is None:
             logger.warning("联网搜索：标签库不可用，本轮零产出")
@@ -779,9 +777,9 @@ class WebSearchProducer:
         hit_counter = 0
         for target in targets:
             entry = self._dir_entry(target)
-            if flow == "v7":
-                # v7 目录审计条目：检索词/命中由模型在工具轮里给出（queries
-                # 从轮次聚合）；无 keyword_source（模型自主检索）
+            if strategy == STRATEGY_MULTI_TURN:
+                # 多轮调用目录审计条目：检索词/命中由模型在工具轮里给出
+                #（queries 从轮次聚合）
                 entry.update({
                     "task_type": "summary",
                     "tool_rounds": [],
@@ -793,14 +791,13 @@ class WebSearchProducer:
                 audit_out["directories"].append(entry)
             started = time.monotonic()
             try:
-                if flow == "v7":
+                if strategy == STRATEGY_MULTI_TURN:
                     dir_produced, hits = self._process_directory_v7(
                         spec, llm, settings, target, title,
-                        hit_counter, audit_entry=entry, provider=provider,
-                        providers=spec.policy.search_providers)
+                        hit_counter, audit_entry=entry, tools=tools)
                 else:
                     dir_produced, hits = self._process_directory(
-                        spec, llm, settings, provider, target, title,
+                        spec, llm, settings, tools[0], target, title,
                         hit_counter, audit_entry=entry)
             except Exception as exc:  # noqa: BLE001 - per_dir 粒度：单目录失败不牵连
                 logger.warning(
@@ -808,7 +805,7 @@ class WebSearchProducer:
                     target.dir_name, "/".join(target.dir_path), exc)
                 entry["dir_error"] = str(exc)
                 dir_produced, hits = [], []
-            if flow == "v7":
+            if strategy == STRATEGY_MULTI_TURN:
                 # 单目录耗时（含跳过路径，审计面板展示慢目录）
                 entry["elapsed_ms"] = int((time.monotonic() - started) * 1000)
             hit_counter += len(hits)
@@ -834,8 +831,9 @@ class WebSearchProducer:
             detail = "；".join(reasons) if reasons else "所有目录均未产出标签"
             audit_out["skipped_reason"] = f"所有目录均未产出：{detail}"
         logger.info(
-            "联网搜索完成：片名《%s》provider=%s 目录 %d 个 → 分类命中 %d 条、"
-            "新词 %d 条", title, "、".join(providers), len(targets),
+            "联网搜索完成：片名《%s》strategy=%s tools=%s 目录 %d 个 → "
+            "分类命中 %d 条、新词 %d 条", title, strategy, "、".join(tools),
+            len(targets),
             sum(1 for t in produced if t.origin == "catalog"),
             sum(1 for t in produced if t.origin == "generated"))
         return produced
@@ -965,14 +963,13 @@ class WebSearchProducer:
     def _process_directory_v7(
         self, spec: GenerationSpec, llm, settings: Settings,
         target: WebSearchDirTarget, title: str, hit_counter: int,
-        *, audit_entry: dict, provider: str = "",
-        providers: list[str] | None = None,
+        *, audit_entry: dict, tools: tuple[str, ...],
     ) -> tuple[list[ProducedTag], list[SearchHit]]:
-        """处理单个目录（v7 function calling 智能体循环）。
+        """处理单个目录（多轮调用 function calling 智能体循环）。
 
         检索时机与检索词由模型自主决定——初始消息不带
-        资料节，模型按选中供应商们（`providers` =
-        policy.search_providers 多选，未传回落 `provider` 单家口径）的
+        资料节，模型按有效工具集（`tools` =
+        effective_search_tools 策略归一后的工具标识）的
         function schema 发起
         调用，producer 本地执行工具并把命中以 `role=tool` 消息回填（资料
         行沿用 `- [n]` 编号，**编号在目录内全局递增、跨轮续号**），直到
@@ -988,26 +985,25 @@ class WebSearchProducer:
             return [], []
         if getattr(llm, "zero_network", False):
             audit_entry["skipped_reason"] = "零网络客户端跳过检索"
-            logger.info("联网搜索 v7：零网络客户端，跳过目录 %s", target.dir_name)
+            logger.info("联网搜索：零网络客户端，跳过目录 %s", target.dir_name)
             return [], []
 
-        selected = list(providers) if providers else [provider]
-        tools = self._v7_tools(settings, provider, providers)
-        if not tools:
+        tools_map = self._v7_tools(settings, tools)
+        if not tools_map:
             audit_entry["skipped_reason"] = (
-                f"搜索工具未配置（供应商 {'、'.join(selected)} 的 "
-                "bocha_search_api_key / baidu_search_api_key 缺失或供应商"
-                "无 v7 工具），无法联网核实")
-            logger.warning("联网搜索 v7：目录 %s 无可用搜索工具，跳过",
+                f"搜索工具未配置（工具 {'、'.join(tools)} 的 "
+                "bocha_search_api_key / baidu_search_api_key 缺失或工具"
+                "无 function schema），无法联网核实")
+            logger.warning("联网搜索：目录 %s 无可用搜索工具，跳过",
                            target.dir_name)
             return [], []
-        if "douban_awards" not in tools:
-            # 豆瓣腿未注册（多选口径未勾选，或 settings.douban_awards_
+        if "douban_awards" not in tools_map:
+            # 豆瓣腿未注册（工具集未勾选，或 settings.douban_awards_
             # enabled=False 硬禁用）：模型若按规则 b) 调 douban_awards 会收到
             # 「工具未注册」回执，可换搜索工具继续——不影响主流程
             logger.info(
-                "联网搜索 v7：豆瓣获奖页工具未启用，仅供应商 %s 工具",
-                "、".join(selected))
+                "联网搜索：豆瓣获奖页工具未启用，仅工具 %s",
+                "、".join(tools))
 
         tags_by_id = {tag.tag_id: tag for tag in target.all_tags}
         messages = build_websearch_agent_messages(
@@ -1039,7 +1035,7 @@ class WebSearchProducer:
             })
             for call in tool_calls:
                 content, new_hits, round_row, query = self._v7_execute_tool(
-                    settings, tools, call)
+                    settings, tools_map, call)
                 fresh: list[SearchHit] = []
                 if new_hits:
                     fresh = [h for h in new_hits
@@ -1290,18 +1286,17 @@ class WebSearchProducer:
     # ------------------------------------------------------------- 审计
 
     @staticmethod
-    def _init_audit(audit_out: dict, spec: GenerationSpec, providers: list[str],
-                    title: str) -> None:
+    def _init_audit(audit_out: dict, spec: GenerationSpec, strategy: str,
+                    tools: tuple[str, ...], title: str) -> None:
         audit_out.update({
             "mode": "websearch",
             "asset_id": spec.asset_id,
             "title": title,
-            # 供应商留痕：providers = 生效列表（多选 join 或单选回落），
-            # provider = 单值口径（旧字段，兼容既有报告/审计消费面）
-            "provider": "、".join(providers),
-            "providers": list(providers),
-            "flow": spec.policy.websearch_flow,
-            "prompt_version": flow_prompt_version(spec.policy),
+            # 策略与有效工具集留痕：tools = effective_search_tools 归一后
+            # 的标识列表（None 未指定的缺省也落实际使用值）
+            "strategy": strategy,
+            "tools": list(tools),
+            "prompt_version": prompt_version_for(spec.policy),
             "skipped_reason": "",
             "target_dir_count": 0,
             "catalog_count": 0,

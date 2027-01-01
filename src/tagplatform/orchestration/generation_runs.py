@@ -15,8 +15,9 @@
 
 错误映射（HTTP 语义集中本层，接入层只做协议转换）：mode 未知 422（detail
 列可用 mode）、数据集不存在 422、空资产清单 422、资产不在数据集 404、
-合批/热梗开关用于非 open 422、websearch 任务带 v5/生成词源策略 422（仅
-评测可用）；读侧（详情/列表/结果）对坏 run 目录一律
+合批/热梗开关用于非 open 422、websearch 打标任务非 multi_turn 策略或
+策略/工具组合非法 422（固定调用与对照臂仅联网评测可用）；读侧（详情/
+列表/结果）对坏 run 目录一律
 404 不 500（T2 读侧容错的编排层兑现）；文件白名单外/越界 404。删除侧
 活跃 run（meta 可读且 running）409、不存在 404——meta 缺失/损坏的目录
 可删（半途垃圾目录正是删除对象，评测 EvalService.delete 同款口径）。
@@ -44,6 +45,9 @@ from tagplatform.services.generation import GenerationPolicy, list_producers
 from tagplatform.services.content.materials import scene_block
 from tagplatform.services.content.rendering import ALL_MODALITIES
 from tagplatform.services.generation.results import produced_tag_from_dict
+from tagplatform.services.generation.websearch.strategy import (
+    validate_websearch_policy,
+)
 from tagplatform.services.tags.library import try_load_library
 from tagplatform.services.runs.protocol import (
     AUDIT_DIRNAME,
@@ -322,13 +326,20 @@ def _merge_policy(body: GenerationRunRequest,
     if body.generation_batch is not None or (policy and policy.generation_batch is not None):
         raise HTTPException(status_code=422,
                             detail="合批配置仅适用于开放生成")
-    # 联网流程开关仅评测任务可用：联网打标任务固定 v7（其余取值即 422；
-    # 对照基线走联网评测，v5 只在那里放行）。
+    # 联网任务策略门：打标任务仅支持多轮调用策略（其余取值即 422；
+    # 固定调用对照臂走联网评测）。
     if (body.mode == "websearch" and policy is not None
-            and policy.websearch_flow != "v7"):
+            and policy.websearch_strategy != "multi_turn"):
         raise HTTPException(
             status_code=422,
-            detail="该配置仅评测可用：打标任务固定使用 v7 流程")
+            detail="打标任务仅支持多轮调用策略")
+    # 联网任务的策略/工具组合校验（词表与个数）：422
+    if body.mode == "websearch" and policy is not None:
+        try:
+            validate_websearch_policy(policy.websearch_strategy,
+                                      policy.search_tools)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
     return policy
 
 

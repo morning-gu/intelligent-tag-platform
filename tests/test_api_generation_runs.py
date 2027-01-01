@@ -495,7 +495,7 @@ def test_run_websearch_succeeds_with_zero_output(client, tmp_path):
     dataset_root = _write_dataset(tmp_path / "dataset", assets=1)
 
     resp = _post_run(client, dataset_root, mode="websearch",
-                     policy={"search_provider": "baidu"})
+                     policy={"search_tools": ["baidu"]})
     assert resp.status_code == 200, resp.text
     assert resp.json()["status"] == "succeeded"
     run_id = resp.json()["run_id"]
@@ -712,20 +712,33 @@ def test_post_run_batch_and_web_memes_only_for_open_422(client, tmp_path):
     assert resp.status_code == 422
 
 
-def test_post_run_websearch_flow_only_for_eval_422(client, tmp_path):
-    """websearch 打标任务只放行 v7：v5/v6 仅评测任务可用（编排层 422）。"""
+def test_post_run_websearch_strategy_rules(client, tmp_path):
+    """websearch 打标任务只放行多轮调用策略（编排层 422）；工具组合按
+    validate_websearch_policy 把关（422），合法组合 200。"""
     dataset_root = _write_dataset(tmp_path / "dataset")
+    # 固定调用策略仅评测可用：打标任务 422
     resp = _post_run(client, dataset_root, mode="websearch",
-                     policy={"websearch_flow": "v5"})
-    assert resp.status_code == 422 and "该配置仅评测可用" in resp.json()["detail"]
+                     policy={"websearch_strategy": "fixed",
+                             "search_tools": ["bocha"]})
+    assert resp.status_code == 422
+    assert "打标任务仅支持多轮调用策略" in resp.json()["detail"]
+    # 多轮调用 + 合法工具组合 → 200
     resp = _post_run(client, dataset_root, mode="websearch",
-                     policy={"websearch_flow": "v6"})
-    assert resp.status_code == 422 and "该配置仅评测可用" in resp.json()["detail"]
-    # v7 是打标任务唯一可用的流程版本（不 422）
-    for flow in ("v7",):
-        resp = _post_run(client, dataset_root, mode="websearch",
-                         policy={"websearch_flow": flow})
-        assert resp.status_code == 200, (flow, resp.text)
+                     policy={"websearch_strategy": "multi_turn",
+                             "search_tools": ["bocha", "douban"]})
+    assert resp.status_code == 200, resp.text
+    # 工具不在多轮调用词表 → 422
+    resp = _post_run(client, dataset_root, mode="websearch",
+                     policy={"websearch_strategy": "multi_turn",
+                             "search_tools": ["bing"]})
+    assert resp.status_code == 422
+    assert "不能用于多轮调用策略" in resp.json()["detail"]
+    # 显式空工具列表 → 422
+    resp = _post_run(client, dataset_root, mode="websearch",
+                     policy={"websearch_strategy": "multi_turn",
+                             "search_tools": []})
+    assert resp.status_code == 422
+    assert "多轮调用策略至少选择一个工具" in resp.json()["detail"]
 
 
 @pytest.mark.parametrize(("configured", "expected"), [
@@ -863,8 +876,9 @@ def test_run_websearch_exposes_structured_audit(client, tmp_path):
     assert ws_audit["mode"] == "websearch"
     assert ws_audit["asset_id"] == "movie_001"
     assert ws_audit["title"] == "示例电影"
-    assert ws_audit["provider"] == "bocha"
-    assert ws_audit["prompt_version"] == "websearch-v7"  # 打标任务默认走 v7 智能体
+    assert ws_audit["strategy"] == "multi_turn"
+    assert ws_audit["tools"] == ["bocha", "douban"]
+    assert ws_audit["prompt_version"] == "websearch-v7"  # 打标任务默认走多轮调用
     assert ws_audit["target_dir_count"] == 0
     assert ws_audit["directories"] == []
     assert ws_audit["skipped_reason"]

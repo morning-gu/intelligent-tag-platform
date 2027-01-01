@@ -434,8 +434,8 @@ def _spec(content, run_id="ws1", policy=None, library=_UNSET):
     return GenerationSpec(
         task_id=f"t-{run_id}", asset_id=content.asset.asset_id,
         content=content,
-        # v6 上线后本文件的用例钉的是 v5 行为（对照基线），显式声明走 v5
-        policy=policy or GenerationPolicy(websearch_flow="v5"), prompt_text="",
+        # 本文件的用例钉的是固定调用行为（对照基线），显式声明 fixed
+        policy=policy or GenerationPolicy(websearch_strategy="fixed"), prompt_text="",
         run_id=run_id,
         library=try_load_library() if library is _UNSET else library)
 
@@ -531,7 +531,8 @@ def test_producer_allow_new_tags_false_keeps_catalog_hits(content_fixture):
     _seed_library()
     out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》翻拍自既有剧本。")],
-        policy=GenerationPolicy(allow_new_tags=False, websearch_flow="v5"))
+        policy=GenerationPolicy(allow_new_tags=False,
+                                websearch_strategy="fixed"))
     assert [t.origin for t in out] == ["catalog"]
     assert out[0].tag_id == "tag_script"
 
@@ -543,7 +544,7 @@ def test_producer_award_cap_decoupled_from_max_tags(content_fixture):
     _seed_library()
     out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
-        policy=GenerationPolicy(max_tags=1, websearch_flow="v5"))
+        policy=GenerationPolicy(max_tags=1, websearch_strategy="fixed"))
     assert len([t for t in out if t.origin == "generated"]) == 2
     assert len([t for t in out if t.origin == "catalog"]) == 1
 
@@ -554,7 +555,7 @@ def test_producer_max_tags_zero_means_unlimited(content_fixture):
     _seed_library()
     out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
-        policy=GenerationPolicy(max_tags=0, websearch_flow="v5"))
+        policy=GenerationPolicy(max_tags=0, websearch_strategy="fixed"))
     assert len([t for t in out if t.origin == "generated"]) == 2
 
 
@@ -786,7 +787,7 @@ def test_producer_baidu_provider_skips_ai_leg(content_fixture):
         settings=Settings(baidu_search_api_key="bce-v3/ak/sk",
                          bocha_search_mode="both", _env_file=None))
     spec = _spec(content_fixture, policy=GenerationPolicy(
-        websearch_flow="v5", search_provider="baidu"))
+        websearch_strategy="fixed", search_tools=["baidu"]))
     out = producer.produce(spec, _RecordingLLM(), MOCK_EMBEDDER)
     assert all(t.evidence[0].url == "https://example.test/baidu" for t in out)
 
@@ -905,7 +906,8 @@ def test_producer_audit_tracks_per_dir_structure(content_fixture):
     assert audit["mode"] == "websearch"
     assert audit["asset_id"] == "movie_001"
     assert audit["title"] == "示例电影"
-    assert audit["provider"] == "bocha"
+    assert audit["strategy"] == "fixed"
+    assert audit["tools"] == ["bocha"]
     assert audit["prompt_version"] == "websearch-v5"
     assert audit["target_dir_count"] == 2
     assert audit["catalog_count"] == 1
@@ -1131,8 +1133,9 @@ def test_producer_client_reuses_llm_for_mock_and_zero_network():
     mock_llm = SimpleNamespace()
     assert producer._client(
         Settings(use_mock_llm=True, _env_file=None),
-        mock_llm, flow="v7") is mock_llm
+        mock_llm, "multi_turn", ("bocha", "douban")) is mock_llm
     # 零网络桩：能力位探测为 True → 复用（保 82 处测试桩安全）
     zero_net = SimpleNamespace(zero_network=True)
     assert producer._client(
-        Settings(_env_file=None), zero_net, flow="v7") is zero_net
+        Settings(_env_file=None), zero_net, "multi_turn",
+        ("bocha", "douban")) is zero_net

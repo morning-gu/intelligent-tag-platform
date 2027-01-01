@@ -19,7 +19,10 @@ from __future__ import annotations
 
 import pytest
 
-from tagplatform.services.eval.websearch_report import assemble_websearch_report
+from tagplatform.services.eval.websearch_report import (
+    assemble_websearch_report,
+    render_websearch_report_md,
+)
 from tagplatform.services.eval.websearch_service import WebSearchMovieResult
 
 GT = {"directories": ["获奖情况/荣誉", "素材来源"],
@@ -213,13 +216,33 @@ def test_mismatched_gt_tags_passthrough():
     assert no_gt["funnel"] == {"raw": 1, "tag_valid": 1, "kept": 1}
 
 
-def test_calibre_records_flow_only():
-    """calibre 记 flow（meta["prompt"] 口径留痕）；关键字来源键不再输出。"""
+def test_calibre_records_strategy_and_tools():
+    """calibre 记 strategy/tools（meta["prompt"] 口径留痕）；策略与工具
+    标识 join 串（「bocha、douban」），md 口径段输出策略/工具两行。"""
     report = assemble_websearch_report(
         [_row("tt1", **{"素材来源": (["小说改编"], [])})],
         {"status": "succeeded", "done": 1, "total": 1,
          "prompt": {"mode": "websearch", "version": "websearch-v7",
-                    "flow": "v7"}}, gt=GT)
-    assert report["calibre"]["flow"] == "v7"
-    assert "keyword_source" not in report["calibre"]
+                    "strategy": "multi_turn", "tools": ["bocha", "douban"]}},
+        gt=GT)
+    assert report["calibre"]["strategy"] == "multi_turn"
+    assert report["calibre"]["tools"] == "bocha、douban"
     assert report["calibre"]["prompt_version"] == "websearch-v7"
+    md = render_websearch_report_md(report)
+    assert "策略：多轮调用（模型自主调用工具）" in md
+    assert "工具：bocha、douban" in md
+
+
+def test_calibre_fixed_strategy_md_line():
+    """固定调用：md 口径段输出固定调用的策略行与单工具行。"""
+    report = assemble_websearch_report(
+        [_row("tt1", **{"素材来源": (["小说改编"], [])})],
+        {"status": "succeeded", "done": 1, "total": 1,
+         "prompt": {"mode": "websearch", "version": "websearch-v5",
+                    "strategy": "fixed", "tools": ["wikipedia"]}},
+        gt=GT)
+    assert report["calibre"]["strategy"] == "fixed"
+    assert report["calibre"]["tools"] == "wikipedia"
+    md = render_websearch_report_md(report)
+    assert "策略：固定调用（系统按固定检索词调用工具，模型抽取）" in md
+    assert "工具：wikipedia" in md

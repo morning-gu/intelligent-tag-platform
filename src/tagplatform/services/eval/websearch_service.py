@@ -105,7 +105,12 @@ from tagplatform.services.generation.assemble import (
 from tagplatform.services.generation.base import GenerationPolicy, ProducedTag
 from tagplatform.services.generation.websearch.producer import (
     WebSearchProducer,
-    flow_prompt_version,
+    prompt_version_for,
+)
+from tagplatform.services.generation.websearch.strategy import (
+    STRATEGY_MULTI_TURN,
+    effective_search_tools,
+    validate_websearch_policy,
 )
 from tagplatform.services.tags.library import DIR_ONLINE, TagLibrary
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
@@ -322,11 +327,10 @@ def _empty_directories(job: "_WebSearchJob", note: str) -> list[dict]:
     列表——报告按（影片 × 目录）比对时该片真值不进分母，目录召回虚高，
     设计口径「真值非空而产出为空 → 精确率记空、召回率 0」落不了地。合成
     条目与正常条目同形（tags/dropped 空、queries/hit_count 无检索为 None、
-    note 取资产级 skipped_reason，缺省空串；双发审计键同为 None/缺省，
-    与 v5 正常条目一致）；v7 run 补 null/空 的流程专属
-    键，v5 run 不带（漏斗按 tool_rounds 键判口径，不得被
-    合成条目误开）。目录清单取 run 真值快照的 directories（dir_id 经
-    起跑库快照回查，无同名目录 → 空串）。
+    note 取资产级 skipped_reason，缺省空串）；多轮调用 run 补 null/空
+    的智能体专属键，固定调用 run 不带（漏斗按 tool_rounds 键判口径，
+    不得被合成条目误开）。目录清单取 run 真值快照的 directories（dir_id
+    经起跑库快照回查，无同名目录 → 空串）。
     """
     gt_dirs = (job.gt or {}).get("directories") or []
     if not gt_dirs:
@@ -334,7 +338,8 @@ def _empty_directories(job: "_WebSearchJob", note: str) -> list[dict]:
     ids_by_name: dict[str, str] = {}
     for directory in job.context.library.dirs():
         ids_by_name.setdefault(directory.dir_name, directory.dir_id)
-    is_v7 = job.context.policy.websearch_flow == "v7"
+    is_multi_turn = (job.context.policy.websearch_strategy
+                     == STRATEGY_MULTI_TURN)
     entries: list[dict] = []
     for name in gt_dirs:
         entry: dict = {
@@ -346,7 +351,7 @@ def _empty_directories(job: "_WebSearchJob", note: str) -> list[dict]:
             "tags": [],
             "dropped": [],
         }
-        if is_v7:
+        if is_multi_turn:
             entry.update({"tool_rounds": [], "tool_round_count": 0,
                           "elapsed_ms": None})
         entries.append(entry)
@@ -470,7 +475,9 @@ class WebSearchEvalService:
         effective_root 的进程 override/settings，起跑快照进 job）。
 
         校验序：数据集/gt 文件可读（联网格式，表头不符阻断）→ 真值目录
-        都在库的 dir_online 集合 → 选片非空 → concurrency ≥ 1 → 库就绪 →
+        都在库的 dir_online 集合 → 选片非空 → concurrency ≥ 1 → 策略/
+        工具组合（validate_websearch_policy，ValueError 转
+        EvalValidationError）→ 库就绪 →
         Busy/上限（仍在校验段最后一位：自有活跃集合 + 对端评测服务 probe
         的活跃计数合计）。校验失败抛 `EvalValidationError`（不占活跃
         集合）；合计达 `eval_max_active_runs` 抛 `RunBusyError`。
@@ -522,15 +529,24 @@ class WebSearchEvalService:
             raise EvalValidationError("评测影片集为空：选片结果 0 部")
         if concurrency < 1:
             raise EvalValidationError(f"concurrency 必须 ≥ 1（收到 {concurrency}）")
+        # 联网策略校验（并发之后、装配之前——校验失败不占活跃集合）：
+        # 策略词表 / 工具词表 / 工具个数组合由 validate_websearch_policy
+        # 把关（ValueError 转 EvalValidationError）；policy=None 按缺省
+        # 策略（multi_turn + 默认工具集）放行
+        if policy is None:
+            policy = GenerationPolicy()
+        try:
+            validate_websearch_policy(policy.websearch_strategy,
+                                      policy.search_tools)
+        except ValueError as exc:
+            raise EvalValidationError(str(exc)) from None
         run_settings = self.settings.model_copy()
         # 装配一次（快照语义）：库/策略在起跑时定格——干跑循环只走
         # build_spec（纯内存），run 中途改库行不影响本 run 产出。
         # producer 替换为 run 级 settings 副本构造的实例（produce 无
         # settings kwarg，settings 经实例持有——见模块 docstring）
         context = load_assembly_context(
-            "websearch",
-            json.dumps(asdict(policy)) if policy is not None else "",
-            library=library)
+            "websearch", json.dumps(asdict(policy)), library=library)
         if context.library is None:
             raise EvalValidationError("标签库未就绪，无法启动联网搜索评测")
         library = context.library
@@ -581,11 +597,15 @@ class WebSearchEvalService:
                            if library_xlsx_md5 else {})},
             "policy": {key: value for key, value in asdict(context.policy).items()
                        if key != "generation_batch"},
-            # prompt 口径版本按流程开关取（v5 起跑记 websearch-v5，不读
-            # producer 类属性——那只是缺省流程的版本）
+            # prompt 口径版本按策略取（fixed 起跑记 websearch-v5，不读
+            # producer 类属性——那只是缺省策略的版本）；strategy 与实际
+            # 使用的有效工具集（None 未指定按策略取默认集）一并留痕
             "prompt": {"mode": "websearch",
-                       "version": flow_prompt_version(context.policy),
-                       "flow": context.policy.websearch_flow},
+                       "version": prompt_version_for(context.policy),
+                       "strategy": context.policy.websearch_strategy,
+                       "tools": list(effective_search_tools(
+                           context.policy.websearch_strategy,
+                           context.policy.search_tools))},
             "llm_model": getattr(self._llm, "model", ""),
             "embedding_model": getattr(self._embedder, "name", ""),
             # 在途 LLM 预算留痕（eval-concurrent 2026-12，spec §4.1）：起跑

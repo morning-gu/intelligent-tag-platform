@@ -178,14 +178,14 @@ def _banner(meta: dict, total: int, done: int, n_failed: int) -> list[str]:
     return banner
 
 
-def _calibre_provider(meta: dict) -> str | None:
-    """calibre 的搜索供应商归一：多选列表 join（如「bocha、baidu」），
-    旧 run 的单值 str 直通，缺省 → None（前端 WebSearchRunDetail 吃字符串）。"""
-    policy = meta.get("policy") or {}
-    providers = policy.get("search_providers")
-    if isinstance(providers, list) and providers:
-        return "、".join(str(p) for p in providers)
-    return policy.get("search_provider")
+def _calibre_tools(meta: dict) -> str | None:
+    """calibre 的工具标识 join 串（meta["prompt"]["tools"] 实际使用的有效
+    工具集，如「bocha、douban」）；缺省 → None（前端 WebSearchRunDetail
+    吃字符串）。"""
+    tools = (meta.get("prompt") or {}).get("tools")
+    if isinstance(tools, list) and tools:
+        return "、".join(str(tool) for tool in tools)
+    return None
 
 
 # ---------------------------------------------------------------- 报告组装
@@ -299,10 +299,10 @@ def assemble_websearch_report(results: list["WebSearchMovieResult"],  # noqa: F8
             "llm_model": meta.get("llm_model", ""),
             "embedding_model": meta.get("embedding_model", ""),
             "prompt_version": (meta.get("prompt") or {}).get("version"),
-            "flow": (meta.get("prompt") or {}).get("flow"),
+            "strategy": (meta.get("prompt") or {}).get("strategy"),
+            "tools": _calibre_tools(meta),
             "library_version": (meta.get("library") or {}).get("version"),
             "dataset_id": (meta.get("dataset") or {}).get("id"),
-            "search_provider": _calibre_provider(meta),
         },
         "movies": movies,
         "failed_movies": [{"tt": r.tt, "error": r.error}
@@ -397,22 +397,24 @@ def render_websearch_report_md(report: dict) -> str:
             lines.append(f"- {row.get('dir_name')}：{row.get('tag_name')}")
         lines.append("")
     calibre = report.get("calibre") or {}
-    flow = calibre.get("flow")
-    if flow == "v7":
-        flow_line = "流程：v7（function calling 智能体，检索词由模型自主决定）"
+    strategy = calibre.get("strategy")
+    if strategy == "fixed":
+        strategy_line = "策略：固定调用（系统按固定检索词调用工具，模型抽取）"
+    elif strategy == "multi_turn":
+        strategy_line = "策略：多轮调用（模型自主调用工具）"
     else:
-        flow_line = f"流程：{_fmt(flow)}"
+        strategy_line = f"策略：{_fmt(strategy)}"
     lines += [
         "## 口径",
         "",
-        f"- {flow_line}",
+        f"- {strategy_line}",
+        f"- 工具：{calibre.get('tools') or '—'}",
         f"- LLM 模型：{calibre.get('llm_model') or '—'}",
         f"- 嵌入模型：{calibre.get('embedding_model') or '—'}",
         f"- prompt 版本：{calibre.get('prompt_version') or '—'}"
         f"（mode=websearch）",
         f"- 标签库版本：{calibre.get('library_version') or '—'}",
         f"- 数据集：{calibre.get('dataset_id') or '—'}",
-        f"- 搜索供应商：{calibre.get('search_provider') or '—'}",
         "",
         "## 逐片明细",
         "",
