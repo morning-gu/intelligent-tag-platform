@@ -25,9 +25,26 @@ import fastapi/sqlalchemy（分层约束同 closed/materials）。
   （出场判定 = scene.character_ids 含 character_id，表序保持）；
 - `_render_material(head_lines, scene_blocks, *, section_title)`：头行 +
   空行 + 节标题 + 场景块拼装（输出无尾随换行）。
+
+开放侧统一材料函数（Task 3，spec §12.2 字段矩阵——Task 4/5/6 消费面）：
+- `scene_block(scene, modalities, *, audio=True)`：单场景块文本（无头
+  无节标题）；
+- `stage2_material(content, modalities)`：stage2 全片材料（audio=False）；
+- `stage1_chunk_material(content, scenes, modalities)`：stage1 chunk
+  材料（audio=True）；
+- `character_material(content, character, modalities)`：角色级材料
+  （恒单角色——spec §12.1 拍板 8，多角色 union 形态不存在）。
+
+模态门控（Global Constraints）：`modalities=None` = 全量；
+`script` → 描述性/音频字段与人物情绪、`dialogue` → 台词、`video` → 帧
+（帧由调用方组装 parts，本模块不渲染）；开放台词一律不限量（无 cap3）。
+None → 全模态集合的语义同 closed `assemble._modalities_or_full`，但
+content 层不得 import services/generation/**——就地实现。
 """
 
 from __future__ import annotations
+
+from collections.abc import Sequence
 
 from tagplatform.schemas import ContentJSON
 from tagplatform.schemas.content import Character, Dialogue, Scene
@@ -196,3 +213,86 @@ def _render_material(head_lines: list[str],
                 lines.append("")
             lines.extend(block)
     return "\n".join(lines)
+
+
+# ---- 开放侧统一材料函数（spec §12.2 字段矩阵，Task 4/5/6 消费面） ----
+
+# 开放全量模态集合（None = 全量；开放模态名，spec §12.2）
+_OPEN_FULL_MODALITIES = frozenset(("script", "dialogue", "video"))
+
+
+def _full_modalities(modalities: frozenset[str] | None) -> frozenset[str]:
+    """开放模态档位 None = 全量（script/dialogue/video）。
+
+    None → 全模态集合的语义同 closed `assemble._modalities_or_full`，但
+    content 层不得 import services/generation/**（分层红线）——就地实现；
+    集合用开放模态名（spec §12.2：script → 描述性/音频字段与人物情绪、
+    dialogue → 台词、video → 帧——帧由调用方组装 parts，本模块不渲染）。
+    """
+    return modalities if modalities is not None else _OPEN_FULL_MODALITIES
+
+
+def _scene_block_lines(scene: Scene, modalities: frozenset[str] | None, *,
+                       audio: bool = True) -> list[str]:
+    """开放场景块行（字段矩阵 §4.1/§12.2）：`- scene_id：` + script 门控
+    描述性字段与音频行（audio=False 略音频行——背景音乐/音频事件不进
+    stage2 全片材料）+ dialogue 门控台词节（开放台词一律不限量）；
+    无人物情绪（人物情绪仅角色级材料渲染）。"""
+    mods = _full_modalities(modalities)
+    lines = [_scene_head(scene)]
+    if "script" in mods:
+        lines += _scene_desc_lines(scene)
+        if audio:
+            lines += _scene_audio_lines(scene)
+    if "dialogue" in mods:
+        lines += _scene_dialogue_lines(scene, limit=None)
+    return lines
+
+
+def scene_block(scene: Scene, modalities: frozenset[str] | None, *,
+                audio: bool = True) -> str:
+    """单场景块文本（无头无节标题）：开放 stage1 chunk 块与 orchestration
+    场景展示、评审 scene 侧 scene_texts 的块源（Task 4/6 消费）。"""
+    return "\n".join(_scene_block_lines(scene, modalities, audio=audio))
+
+
+def stage2_material(content: ContentJSON,
+                    modalities: frozenset[str] | None) -> str:
+    """开放 stage2 全片材料（spec §6.5/§12.2）：统一头 + `场景列表：` +
+    全场景块（audio=False——背景音乐/音频事件不进内容级材料）；台词
+    不限量；零场景无节标题（空节不输出标题）。"""
+    blocks = [_scene_block_lines(scene, modalities, audio=False)
+              for scene in content.content.scenes]
+    return _render_material(_header_lines(content), blocks)
+
+
+def stage1_chunk_material(content: ContentJSON, scenes: Sequence[Scene],
+                          modalities: frozenset[str] | None) -> str:
+    """开放 stage1 chunk 材料（spec §7.5/§12.1 拍板 2）：统一头 +
+    `场景列表：` + chunk 场景块（audio=True——场景级含背景音乐/音频
+    事件）；台词不限量；scenes 为空则无节标题（空节不输出标题）。"""
+    blocks = [_scene_block_lines(scene, modalities, audio=True)
+              for scene in scenes]
+    return _render_material(_header_lines(content), blocks)
+
+
+def character_material(content: ContentJSON, character: Character,
+                       modalities: frozenset[str] | None) -> str:
+    """开放角色级材料（恒单角色——spec §12.1 拍板 8，评审/生成两路均以
+    单角色调用，多角色 union 形态不存在）：角色级头（标题+梗概+
+    `目标角色：` 单行，无人物列表）+ `出场场景：` 节 + 出场场景块
+    （script 门控描述字段与目标角色情绪、dialogue 门控台词不限量、不按
+    说话人过滤）；出场场景为空时节整体省略（空节不输出标题），
+    `目标角色：` 节恒输出。"""
+    mods = _full_modalities(modalities)
+    blocks = []
+    for scene in _character_scenes(content, character):
+        block = [_scene_head(scene)]
+        if "script" in mods:
+            block += (_scene_desc_lines(scene)
+                      + _character_emotion_lines(scene, character))
+        if "dialogue" in mods:
+            block += _scene_dialogue_lines(scene, limit=None)
+        blocks.append(block)
+    return _render_material(_character_head_lines(content, character),
+                            blocks, section_title="出场场景：")
