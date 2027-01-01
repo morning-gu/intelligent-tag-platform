@@ -12,8 +12,9 @@
 - 缺省字段不膨胀：evidence / candidate_sources 缺省为空列表；
 - 读侧容错：缺可选键的行回落 dataclass 默认值（asset_name 缺失 → 空串），
   与 T2 协议"坏文件宁弃勿假"的读侧约定互不干扰。
-- v6 增量：`tag_type` 随行往返、旧任务行缺键回落 None；`GenerationPolicy`
-  新策略字段缺省回落 v6 流程 + 定制关键字（旧任务的策略 JSON 形态）。
+- 联网标签增量：`tag_type` 随行往返、旧任务行缺键回落 None；`GenerationPolicy`
+  新策略字段缺省回落多轮调用 + 默认工具集（`("multi_turn", None)`，旧任务的
+  策略 JSON 形态）。
 """
 
 from tagplatform.services.generation.base import (
@@ -154,7 +155,8 @@ def test_round_trip_tag_type_and_old_row_defaults_none():
     assert produced_tag_from_dict(row)[2].tag_type is None
 
 
-def test_policy_defaults_are_v7_and_custom():
-    """旧任务的策略 JSON（无新字段）回落 v7 流程 + 定制关键字。"""
-    policy = GenerationPolicy(**{})  # 旧任务的策略 JSON
-    assert (policy.websearch_flow, policy.websearch_keyword_source) == ("v7", "custom")
+def test_policy_defaults_are_multi_turn_with_default_tools():
+    """GenerationPolicy 缺省：多轮调用策略 + 工具未指定（None=按策略取
+    默认集）。"""
+    policy = GenerationPolicy(**{})
+    assert (policy.websearch_strategy, policy.search_tools) == ("multi_turn", None)

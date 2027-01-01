@@ -375,17 +375,11 @@ class Settings(BaseSettings):
     # 注意供应商索引差异：博查索引无 baidu.com 系页面，限定百度域会零命中。
     # 空串 = 不限定（默认，行为与未配置时一致）
     search_include_sites: str = ""
-    # websearch 模式 LLM 内置工具入口（OpenAI 联网搜索）：JSON 数组随
-    # extra_body 顶层合并进请求体，如 TAGPLT_WEBSEARCH_LLM_TOOLS=
-    # [{"type":"web_search"}]。仅联网搜索生成链路生效；未配置/空 = 不附加
-    # （零行为变化）。与外部搜索供应商检索（博查/百度）互补——模型侧
-    # 自带联网能力时开启
-    websearch_llm_tools: list[dict] | None = None
-    # 豆瓣获奖页直查工具（v7 智能体增益腿，2026-12-24）：开启后 v7 工具表
-    # 与 schema 恒注册 douban_awards——按届次直抓豆瓣整页获奖枚举，绕开
-    # 搜索摘要截断（金球/欧洲电影节枚举页的摘要覆盖缺口）。无 key 依赖
-    # （免密直连）；关闭 = v7 只注册搜索供应商工具（回到 2026-12-23 行
-    # 为）。TAGPLT_DOUBAN_AWARDS_ENABLED 可覆盖
+    # 豆瓣获奖页直查工具（多轮调用智能体增益腿，2026-12-24）：开启后多轮
+    # 调用工具表与 schema 恒注册 douban_awards——按届次直抓豆瓣整页获奖
+    # 枚举，绕开搜索摘要截断（金球/欧洲电影节枚举页的摘要覆盖缺口）。无
+    # key 依赖（免密直连）；关闭 = 多轮调用只注册搜索供应商工具（回到
+    # 2026-12-23 行为）。TAGPLT_DOUBAN_AWARDS_ENABLED 可覆盖
     douban_awards_enabled: bool = True
     # 企业内网 HTTP 代理地址（如 http://proxyhk.huawei.com:8080）。
     # 代理拦截 TLS 时需配合 http_verify_ssl=False；空串 = 直连

@@ -45,24 +45,19 @@ class GenerationPolicy:
       websearch 的奖项上限已与本字段解耦（v10 钉常量 30）；
     - `max_tags_per_dir`：单目录产出上限（0 = 不限），防止一个目录刷满队列
       （仅 open 的一、二阶段使用）；
-    - `search_provider`：联网搜索供应商（`bocha` | `baidu` |
-      `wikipedia`，仅 websearch 使用）——由前端在联网搜索模式下选择，
-      落 policy_json 留痕，重试同一任务时沿用原供应商；
-    - `search_providers`：联网搜索供应商多选（v7 function calling
-      智能体把各家工具 schema 并列下发，仅 websearch 评测任务使用；
-      可选 `bocha` | `baidu` | `wikipedia` | `douban`）——None 走
-      `search_provider` 单供应商旧口径（打标任务/旧评测）；显式列表
-      时 v7 逐家注册搜索工具（豆瓣按勾选与全局开关双门控），v5/v6
-      取第一家单发。落 policy_json 留痕，重试沿用；
+    - `websearch_strategy`：联网搜索策略（`fixed` 固定调用 | `multi_turn`
+      多轮调用，仅 websearch 使用）——固定调用由系统按固定检索词单轮调用
+      工具、模型只做抽取；多轮调用是 function calling 智能体（检索时机与
+      检索词由模型自主决定）。打标任务仅支持 multi_turn（编排层 422），
+      fixed 只在联网评测任务里可用（对照臂）；
+    - `search_tools`：联网搜索工具列表（可选 `bocha` | `baidu` |
+      `wikipedia` | `douban`）——None = 未指定，按策略取默认集
+      （`effective_search_tools`：fixed → bocha 单工具、multi_turn →
+      bocha+douban）；显式列表时多轮调用逐家下发工具 schema（豆瓣按勾选
+      与全局开关双门控），固定调用取第一个工具单发。落 policy_json 留痕，
+      重试沿用；
     - `web_memes_provider`：开放模式开启网络热梗搜索时指定的供应商
       （`qianfan` | `bocha`）；
-    - `websearch_flow`：联网搜索流程版本（`v7` function calling 智能体 |
-      `v6` 新流程 | `v5` 旧流程，仅 websearch 使用）——打标任务缺省 v7，
-      v6/v5 只在联网评测任务里可用（对照臂）；
-    - `websearch_keyword_source`：联网检索词来源（`custom` 定制关键字 |
-      `generated` 模型生成，仅 websearch 的 v6/v5 消费；v7 检索词由模型
-      自主决定，不消费该字段）——打标任务固定 custom，generated 只在
-      联网评测任务里可用；
     - 合批参数可随开放任务保存，旧任务留空时使用服务配置。
     """
 
@@ -76,24 +71,19 @@ class GenerationPolicy:
     allow_new_tags: bool = True
     catalog_hits_consume_quota: bool = True
     max_tags_per_dir: int = 0
-    search_provider: str = "bocha"
-    # 联网搜索供应商多选（v7 并列下发、v5/v6 取第一家）：None = 旧单供应商
-    # 口径（打标任务/旧评测 meta 无此键，retry 反解 GenerationPolicy(**meta)
-    # 天然回落 None），显式列表才进入多选语义
-    search_providers: list[str] | None = None
+    # ---- 联网搜索策略：多轮调用（缺省）| 固定调用（评测对照臂）----
+    # fixed：系统按固定检索词调用单工具；multi_turn：
+    # function calling 智能体（搜索工具交给模型自主调用）。
+    # search_tools None = 未指定（按策略取默认集），显式列表才进入
+    # 多工具语义；词表与组合校验在
+    # websearch.strategy.validate_websearch_policy
+    websearch_strategy: str = "multi_turn"
+    search_tools: list[str] | None = None
     generation_batch: OpenGenerationBatch | None = None
     web_memes_enabled: bool | None = None
     web_memes_provider: str | None = None
     film_references_enabled: bool = False
     film_references_dataset_root: str | None = None
-    # ---- v6/v7 增量（联网标签流程）：流程版本与检索词来源 ----
-    # v6 是 producer 预检索 + 关键字归纳；v7 是 function calling 智能体
-    # （搜索工具交给模型自主调用）。缺省 v7（新流程）；旧任务的策略
-    # JSON 落库无此二字段时走同样缺省，eval 侧按需覆写。v6 保留作
-    # 评测对照臂。websearch_keyword_source 仅 v6 消费（v7 检索词由模型
-    # 自主决定）。
-    websearch_flow: str = "v7"
-    websearch_keyword_source: str = "custom"
 
 
 @dataclass
@@ -125,8 +115,8 @@ class ProducedTag:
       `tag_define.aliases`，本期先随行保存，供入库预览用。
     - `level` 在开放模式等于最终挂载范围。
     - `tag_type`：产出标签的值类型（`val_fixed` 固定值 | `val_generalized`
-      泛化值）——v6 新流程的产出契约为 None 缺省（v5 产出不带此字段），
-      随 results.json 行落盘留痕。
+      泛化值）——多轮调用产出行随行写值类型，None 缺省（固定调用产出
+      行不带此字段），随 results.json 行落盘留痕。
     """
 
     origin: str  # "catalog" | "generated"
@@ -159,8 +149,8 @@ class ProducedTag:
     # open 产出不填（置信度只对 closed 计算）。向后兼容：默认 None。
     applicability_reason: str | None = None
     candidate_sources: list[CandidateSource] = field(default_factory=list)
-    # ---- v6 增量（联网标签新流程）：产出标签的值类型 ----
-    # None = 未标注（v5 产出行与旧任务行缺省；区别于空串）。
+    # ---- 联网标签多轮调用流程：产出标签的值类型 ----
+    # None = 未标注（固定调用产出行与旧任务行缺省；区别于空串）。
     tag_type: str | None = None
     # ---- 审核详情投影（Task 2）：评审读数与判定随标签正典保存 ----
     # None 表示该维度未产出；dict 与 bool 保持 producer 原始读数，

@@ -18,24 +18,19 @@ import type {
 // 共享形状（与闭环后端契约逐一相同）经本模块转出口，页面侧一处 import：
 export type { DatasetInfo, DatasetRootInfo, MovieRef, MovieSelection, RunStatus }
 
-/** 联网搜索流程（表单「流程」映射的 policy 两字段）：v7 function calling
- * 智能体（搜索工具交给模型自主调用，缺省）、v6 新流程（按目录取检索关键
- * 字 → 检索 → 归纳 + 引用过滤）、v5 现有流程（对照基线，无关键字来源）。 */
-export type WebSearchFlow = 'v5' | 'v6' | 'v7'
+/** 联网搜索策略（表单「策略」映射的 policy 字段）：multi_turn 多轮调用
+ * （function calling：检索时机与检索词由模型逐轮自主决定，缺省）、
+ * fixed 固定调用（按固定检索词调用工具单发、模型只做抽取——对照基线）。 */
+export type WebSearchStrategy = 'fixed' | 'multi_turn'
 
-/** v6 关键字来源：custom 定制关键字 | generated 生成关键字（仅 v6 生效；
- * v7 检索词由模型自主决定，不消费该字段）。 */
-export type WebSearchKeywordSource = 'custom' | 'generated'
-
-/** 联网搜索供应商多选（v7 function calling 把各家工具 schema 并列下发；
- * douban 是豆瓣获奖页直查增益腿——勾选且全局开关开才注册）。 */
-export type WebSearchProviderId = 'bocha' | 'baidu' | 'wikipedia' | 'douban'
+/** 联网搜索工具标识（policy.search_tools 多选，多轮调用全量下发注册；
+ * douban 是豆瓣获奖页直查增益腿——仅多轮调用可勾，固定调用不开放）。 */
+export type WebSearchToolId = 'bocha' | 'baidu' | 'wikipedia' | 'douban'
 
 /** 起跑请求体（与后端 StartWebSearchRunRequest 一致）。policy 放开
- * search_provider / search_providers（多选，v7 并列下发；v5/v6 取第一家）
- * 与 websearch_flow / websearch_keyword_source（表单「流程」三选一映射
- * 成后两字段），其余策略（含并发度）走服务端默认——表单不再暴露并发度
- * 字段。三路径输入（数据层重构 Task 10/13）同闭环：
+ * websearch_strategy（表单「策略」两选一）与 search_tools（工具多选，
+ * 固定调用取其第一个可用工具单发），其余策略（含并发度）走服务端默认
+ * ——表单不再暴露并发度字段。三路径输入（数据层重构 Task 10/13）同闭环：
  * library_xlsx_path 必填（类型层钉死——评测链零 DB，库装配唯一来源就是
  * 这份 xlsx）、gt_path 兼容可选（UI 不再填——选数据集即选真值，服务端按
  * root/gt/{dataset}.csv 推导；显式给出时以该文件为准）、dataset_root 留空
@@ -44,10 +39,8 @@ export interface StartWebSearchRunRequest {
   dataset: string
   movies: MovieSelection
   policy?: {
-    search_provider?: 'bocha' | 'baidu' | 'wikipedia'
-    search_providers?: WebSearchProviderId[]
-    websearch_flow?: WebSearchFlow
-    websearch_keyword_source?: WebSearchKeywordSource
+    websearch_strategy?: WebSearchStrategy
+    search_tools?: WebSearchToolId[]
   }
   library_xlsx_path: string
   gt_path?: string
@@ -75,7 +68,7 @@ export interface WebSearchRunSummary {
   f1: number | null
 }
 
-/** 产出标签行（report.json movies[].directories[].tags 行）：v6 起产出
+/** 产出标签行（report.json movies[].directories[].tags 行）：现行产出
  * 契约为固定值/泛化值都带 tag_id（泛化值带生成的 tag_id，固定值为库内词）。
  * tag_type 旧流程行与更早的旧 run 行为 null（无该口径）——按「暂无」呈现。 */
 export interface WebSearchTagRow {
@@ -104,21 +97,17 @@ export interface WebSearchEvidenceRow {
   url: string | null
 }
 
-/** 单片 × 单目录行（report.json movies[].directories 行）：v6 条目带
- * keyword_source/keywords/elapsed_ms 审计键，v7 条目带
- * tool_rounds/tool_round_count/elapsed_ms（检索词与轮次由模型自主决定，
- * 关键字字段不落），双发（bocha both 模式）条目再带 ai_queries/
- * search_error（二跳还带 second_hop），v5 单发条目没有这些键（以
- * keyword_source/tool_rounds 键判漏斗口径、以 elapsed_ms 有无
- * 误判耗时列）；比对八键由报告补齐。
- * keyword_source/elapsed_ms/tool_rounds 允许 null：producer 提前返回片
+/** 单片 × 单目录行（report.json movies[].directories 行）：多轮调用条目带
+ * queries/ai_queries/second_hop/tool_rounds/tool_round_count/elapsed_ms
+ * 审计键（检索词与轮次由模型自主决定），固定调用条目只带 queries/
+ * ai_queries/second_hop（无轮次与单目录耗时审计键）——以 tool_rounds 键
+ * 判漏斗口径、以 elapsed_ms 有无误判耗时列；比对八键由报告补齐。
+ * tool_rounds/elapsed_ms 允许 null：producer 提前返回片
  * （片名为空等）的合成零产出条目没有检索痕迹。
  * second_hop 为二跳重检摘要（queries=补查词、hits=标题级命中）。 */
 export interface WebSearchMovieDirectoryRow {
   dir_id: string
   dir_name: string
-  keyword_source?: WebSearchKeywordSource | null
-  keywords?: string[] | null
   queries?: string[] | null
   ai_queries?: string[] | null
   search_error?: string | null
@@ -157,7 +146,7 @@ export interface WebSearchSecondHopHit {
   text: string
 }
 
-/** v7 工具轮审计行（audit entry tool_rounds）：模型每轮 function call 的
+/** 多轮调用工具轮审计行（audit entry tool_rounds）：模型每轮 function call 的
  * 工具名/检索词/命中净增；error 非空 = 该轮失败回执（query 为空/工具
  * 未注册/检索失败）。 */
 export interface WebSearchToolRoundRow {
@@ -192,8 +181,8 @@ export interface WebSearchDirectoryMetric {
 /** 漏斗三段计数（report.json funnel）：kept = 全部产出标签数；raw = kept
  * + 被过滤条数；tag_valid = kept + 过滤原因≠引用过滤的条数（引用过滤是
  * 「资料没引到」的正常丢失，格式/重名/越清单才是管线缺陷，与保留标签
- * 同侧计入）。无 keyword_source 与 tool_rounds 键（v5 行）→ 整体
- * null「暂无」。 */
+ * 同侧计入）。漏斗是多轮调用口径（目录条目带 tool_rounds 才有；固定调用
+ * 行 → null「暂无」）。 */
 export interface WebSearchFunnelCounts {
   raw: number
   tag_valid: number
@@ -211,7 +200,8 @@ export interface WebSearchDroppedRow extends WebSearchDroppedTagRow {
  * assemble_websearch_report（schema v3）结构一致，键名逐一镜像
  * websearch_report.py，改动前先读该模块的组装代码）：banner 为
  * **list[str]**（部分运行/小样本，全量干净 run → 空数组）；summary 三键
- * 为列表级宏平均；funnel 为漏斗三段（v6/v7，v5 行缺口径键 → null）；mismatched_gt_tags 为真值
+ * 为列表级宏平均；funnel 为漏斗三段（多轮调用行带口径，固定调用行 →
+ * null）；mismatched_gt_tags 为真值
  * 里不在固定值目录标签清单内的名称。schema 非 3 的旧报告读侧 410 停用。 */
 export interface WebSearchEvalReport {
   schema_version: number
@@ -235,11 +225,13 @@ export interface WebSearchEvalReport {
     llm_model: string
     embedding_model: string
     prompt_version: string | null
+    /** 联网搜索策略（fixed 固定调用 | multi_turn 多轮调用；旧报告缺键 →
+     * null，前端按「暂无」呈现）。 */
+    strategy: string | null
+    /** 实际使用的有效工具集（「、」连接的工具标识串；空/缺键 → null）。 */
+    tools: string | null
     library_version: string | null
     dataset_id: string | null
-    search_provider: string | null
-    flow: string | null
-    keyword_source: string | null
   }
   movies: WebSearchMovieRow[]
   failed_movies: { tt: string; error: string }[]

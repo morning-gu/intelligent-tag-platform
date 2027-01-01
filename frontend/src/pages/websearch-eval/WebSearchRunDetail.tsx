@@ -1,22 +1,23 @@
 // 联网评测总体详情（评测页四级之二/三，报告按目录指标重构 2026-12）：
-// - 顶部信息条：运行 ID（列表行）/ 流程与搜索引擎与标签库版本与模型
-//   （report.calibre）/ 影片集（sample_accounting——报告不带起跑选片口径
-//   与库文件路径，展示运行实际样本构成，不编造报告没有的值）；
+// - 顶部信息条：运行 ID（列表行）/ 策略与工具与标签库版本与模型
+//   （report.calibre——工具标识串按词表换中文名）/ 影片集
+//   （sample_accounting——报告不带起跑选片口径与库文件路径，展示运行实际
+//   样本构成，不编造报告没有的值）；
 // - 真值不一致名称提示（mismatched_gt_tags）：固定值目录下真值里有标签库
 //   没有的名称 → 顶部 Alert 逐条列出（目录：名称）；
 // - 目录指标表（report.directories，起跑库序）：标签目录/总片数/精确率/
 //   召回率/F1；
-// - 漏斗（v6/v7——funnel 非 null）：模型产出 → 标签校验通过 → 引用校验通过
+// - 漏斗（多轮调用——funnel 非 null）：模型产出 → 标签校验通过 → 引用校验通过
 //   （最终产出）三段计数，可按目录筛选（全部目录 = report.funnel；单目录
 //   从单片行目录条目按后端同款公式现算：kept = 产出数、raw = kept + 被过滤
 //   数、tag_valid = kept + 非引用过滤数）；点击任一段或「被过滤标签」展开
 //   被过滤标签表（影片/目录/标签名称/理由/过滤原因，随目录筛选收窄）；
-//   v5 运行（funnel null）整段不渲染；
+//   固定调用运行（funnel null）整段不渲染；
 // - 单片列表：目录 Tabs（只列本次运行涉及目录，默认第一个），每个目录只
 //   列该目录**存在真值数据**的影片（entry.n_gt > 0，无真值片不展示）；
 //   列：影片（ID 和标题）/状态/精确率/召回率/F1/产出数/耗时(秒)/操作（详情
-//   ——带目录上下文，抽屉只渲染该目录）；失败片状态「失败」；v5 无单目录
-//   耗时（条目没有 elapsed_ms 键）→ 空；
+//   ——带目录上下文，抽屉只渲染该目录）；失败片状态「失败」；固定调用条目
+//   无单目录耗时（条目没有 elapsed_ms 键）→ 空；
 // - 下载 report.md / metrics.csv 入口；失败影片清单（报告口径提示 banner
 //   一并在顶部透出）。
 import { Alert, Button, Collapse, Select, Space, Statistic, Table, Tabs, Tag, Typography } from 'antd'
@@ -24,6 +25,7 @@ import type { TableProps } from 'antd'
 import { useMemo, useState } from 'react'
 import type { JSX } from 'react'
 import { DownloadIcon } from '../../components/ui/Icons'
+import { WEBSEARCH_STRATEGY_LABELS, WEBSEARCH_TOOL_LABELS } from '../../shared/labels'
 import {
   websearchFileUrl,
   type WebSearchDirectoryMetric,
@@ -49,18 +51,20 @@ function metricText(v: number | null): string {
   return Number.isInteger(v) ? String(v) : String(Number(v.toFixed(4)))
 }
 
-/** calibre.flow + keyword_source → 起跑表单「流程」同款文案（v7 无
- * keyword_source 键——检索词由模型自主决定）；旧报告缺 flow 键 → 暂无
+/** calibre.strategy → 起跑表单「策略」同款文案；缺键/未知值 → 暂无
  * （宁缺勿假）。 */
-function flowText(flow: string | null, keywordSource: string | null): string {
-  if (flow === 'v5') return '现有流程'
-  if (flow === 'v6') {
-    if (keywordSource === 'custom') return '新流程·定制关键字'
-    if (keywordSource === 'generated') return '新流程·生成关键字'
-    return '新流程'
-  }
-  if (flow === 'v7') return 'v7 智能体（function calling）'
-  return '暂无'
+function strategyText(strategy: string | null): string {
+  return (strategy !== null && WEBSEARCH_STRATEGY_LABELS[strategy]) || '暂无'
+}
+
+/** calibre.tools（「、」连接的工具标识串）→ 中文工具名 join；空/缺键 →
+ * 暂无（宁缺勿假）；未知标识原样透出。 */
+function toolsText(tools: string | null | undefined): string {
+  if (tools == null || tools === '') return '暂无'
+  return tools
+    .split('、')
+    .map((tool) => WEBSEARCH_TOOL_LABELS[tool] ?? tool)
+    .join('、')
 }
 
 /** 单目录漏斗计数（分目录筛选时从单片行目录条目现算，公式与后端
@@ -158,7 +162,7 @@ function MovieDirTable({
       render: (_, r) => (r.entry === null ? '暂无' : String(r.entry.n_produced)),
     },
     {
-      // 单目录耗时是 v6 审计键（条目没有该键 = v5 旧流程）→ 空；null =
+      // 单目录耗时是多轮调用的审计键（固定调用条目没有该键）→ 空；null =
       // producer 提前返回片的合成零产出条目（无检索无耗时）→ 同空不占位。
       // 秒为展示单位、四舍五入取整，与闭环单片明细表（ClosedEvalMovieTable
       // 「耗时(秒)」）同款换算
@@ -261,8 +265,8 @@ export default function WebSearchRunDetail({
         }}
       >
         <Typography.Text type="secondary" className="ui-num" style={{ fontSize: 12.5 }}>
-          {`运行 ID ${runId} · 流程 ${flowText(calibre.flow, calibre.keyword_source)} · ` +
-            `搜索引擎 ${calibre.search_provider ?? '暂无'} · 标签库 ${calibre.library_version ?? '暂无'} · ` +
+          {`运行 ID ${runId} · 策略 ${strategyText(calibre.strategy)} · ` +
+            `工具 ${toolsText(calibre.tools)} · 标签库 ${calibre.library_version ?? '暂无'} · ` +
             `模型 ${calibre.llm_model || '暂无'} · ` +
             `影片集 共 ${data.sample_accounting.total} 部（成功 ${data.sample_accounting.ok} · 失败 ${data.sample_accounting.failed}）`}
         </Typography.Text>

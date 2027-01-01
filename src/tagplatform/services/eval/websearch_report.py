@@ -1,4 +1,4 @@
-"""联网搜索评测报告（v6：按目录指标 + 过滤漏斗，报告重设计 2026-12 同期）。
+"""联网搜索评测报告（按目录指标 + 过滤漏斗，报告重设计 2026-12 同期）。
 
 联网评测以「影片 × 目录」为比对单元：真值是 Task 7 新格式的
 `{movieId: {dirName: [tagName, …]}}`，产出按目录分组（单片结果行的
@@ -15,11 +15,11 @@ directories 列表，Task 10 运行器经 `_movie_directories` 组装）。报�
 - **目录级 / 列表级宏平均**：各自有效组合指标的算术平均（precision /
   recall / f1 分别平均，None 不进平均）；`n_movies` = 该目录下 GT 非空
   且 produce 成功的片数；
-- **漏斗**（v6 行才有）：kept = 全部产出标签数；raw = kept + 被过滤
+- **漏斗**（多轮调用行才有）：kept = 全部产出标签数；raw = kept + 被过滤
   条数；tag_valid = kept + 过滤原因不等于 CAUSE_CITATION 的条数——
   引用过滤（未引用有效资料）是「资料没引到」的正常丢失，格式/重名/
   越清单等过滤才是管线缺陷，与保留标签同侧计入 tag_valid；没有任何
-  目录条目带 keyword_source 键（v5 行）→ funnel None；
+  目录条目带 tool_rounds 键（固定调用行）→ funnel None；
 - **被过滤标签**（dropped）：全部被过滤行带 tt / dir_name 落盘（单片
   行里逐目录已有，顶层是跨片汇总）；
 - **mismatched_gt_tags**：真值里不在固定值目录标签清单内的名称
@@ -52,8 +52,8 @@ __all__ = [
 ]
 
 # report.json 口径版本（读侧按此容错）。3 = 按目录指标 + 过滤漏斗重构
-# （v6 新流程）；旧 schema 报告读侧 410 停用（无升级路径——结果行形态
-# 已变，旧 raw 不可重算，见 orchestration.get_websearch_run_report）
+# （联网标签多轮调用流程）；旧 schema 报告读侧 410 停用（无升级路径——
+# 结果行形态已变，旧 raw 不可重算，见 orchestration.get_websearch_run_report）
 WEBSEARCH_REPORT_SCHEMA_VERSION = 3
 
 # 小样本警示（与开放报告同文案口径）
@@ -178,14 +178,14 @@ def _banner(meta: dict, total: int, done: int, n_failed: int) -> list[str]:
     return banner
 
 
-def _calibre_provider(meta: dict) -> str | None:
-    """calibre 的搜索供应商归一：多选列表 join（如「bocha、baidu」），
-    旧 run 的单值 str 直通，缺省 → None（前端 WebSearchRunDetail 吃字符串）。"""
-    policy = meta.get("policy") or {}
-    providers = policy.get("search_providers")
-    if isinstance(providers, list) and providers:
-        return "、".join(str(p) for p in providers)
-    return policy.get("search_provider")
+def _calibre_tools(meta: dict) -> str | None:
+    """calibre 的工具标识 join 串（meta["prompt"]["tools"] 实际使用的有效
+    工具集，如「bocha、douban」）；缺省 → None（前端 WebSearchRunDetail
+    吃字符串）。"""
+    tools = (meta.get("prompt") or {}).get("tools")
+    if isinstance(tools, list) and tools:
+        return "、".join(str(tool) for tool in tools)
+    return None
 
 
 # ---------------------------------------------------------------- 报告组装
@@ -199,8 +199,8 @@ def assemble_websearch_report(results: list["WebSearchMovieResult"],  # noqa: F8
     "tags": {movieId: {dirName: [tagName, …]}}, "mismatched": […]}`。
     目录指标表按 gt["directories"] 的顺序出（起跑时按库序固化）；无 gt
     快照（gt=None）时按结果行里首次出现的目录序兜底。单片行的目录条目
-    原样保留（dir_id/keyword_source/queries/hit_count/note/tags/dropped
-    ——v5 行没有 keyword_source/keywords/elapsed_ms 键）并补上比对
+    原样保留（dir_id/queries/hit_count/note/tags/dropped——多轮调用行另有
+    tool_rounds/tool_round_count/elapsed_ms 键，固定调用行没有）并补上比对
     八键（n_gt/n_produced/hits/missed/false_positives/P/R/F1）。
     行序按 tt 稳定排序（跨 run 可比，不随并发调度漂移）。
     """
@@ -224,9 +224,9 @@ def assemble_websearch_report(results: list["WebSearchMovieResult"],  # noqa: F8
             for entry in row["directories"]:
                 tags = entry.get("tags") or []
                 dropped = entry.get("dropped") or []
-                # 漏斗是 v6/v7 口径（v5 行 → None）：v6 行带 keyword_source
-                # 键、v7 行带 tool_rounds 键（二者都由 producer 落审计）
-                if "keyword_source" in entry or "tool_rounds" in entry:
+                # 漏斗是多轮调用口径（固定调用行 → None）：多轮调用行带
+                # tool_rounds 键（由 producer 落审计）
+                if "tool_rounds" in entry:
                     has_flow_key = True
                 kept += len(tags)
                 raw_count += len(tags) + len(dropped)
@@ -290,8 +290,7 @@ def assemble_websearch_report(results: list["WebSearchMovieResult"],  # noqa: F8
             "f1": (sum(all_f1s) / len(all_f1s)) if all_f1s else None,
         },
         "directories": directories,
-        # 漏斗是 v6/v7 口径（目录条目带 keyword_source/tool_rounds 才有；
-        # v5 行 → None）
+        # 漏斗是多轮调用口径（目录条目带 tool_rounds 才有；固定调用行 → None）
         "funnel": ({"raw": raw_count, "tag_valid": tag_valid_count,
                     "kept": kept} if has_flow_key else None),
         "dropped": dropped_rows,
@@ -300,11 +299,10 @@ def assemble_websearch_report(results: list["WebSearchMovieResult"],  # noqa: F8
             "llm_model": meta.get("llm_model", ""),
             "embedding_model": meta.get("embedding_model", ""),
             "prompt_version": (meta.get("prompt") or {}).get("version"),
-            "flow": (meta.get("prompt") or {}).get("flow"),
-            "keyword_source": (meta.get("prompt") or {}).get("keyword_source"),
+            "strategy": (meta.get("prompt") or {}).get("strategy"),
+            "tools": _calibre_tools(meta),
             "library_version": (meta.get("library") or {}).get("version"),
             "dataset_id": (meta.get("dataset") or {}).get("id"),
-            "search_provider": _calibre_provider(meta),
         },
         "movies": movies,
         "failed_movies": [{"tt": r.tt, "error": r.error}
@@ -399,23 +397,24 @@ def render_websearch_report_md(report: dict) -> str:
             lines.append(f"- {row.get('dir_name')}：{row.get('tag_name')}")
         lines.append("")
     calibre = report.get("calibre") or {}
-    flow = calibre.get("flow")
-    if flow == "v7":
-        flow_line = "流程：v7（function calling 智能体，检索词由模型自主决定）"
+    strategy = calibre.get("strategy")
+    if strategy == "fixed":
+        strategy_line = "策略：固定调用（系统按固定检索词调用工具，模型抽取）"
+    elif strategy == "multi_turn":
+        strategy_line = "策略：多轮调用（模型自主调用工具）"
     else:
-        flow_line = (f"流程：{_fmt(flow)}"
-                     f"（关键字来源：{_fmt(calibre.get('keyword_source'))}）")
+        strategy_line = f"策略：{_fmt(strategy)}"
     lines += [
         "## 口径",
         "",
-        f"- {flow_line}",
+        f"- {strategy_line}",
+        f"- 工具：{calibre.get('tools') or '—'}",
         f"- LLM 模型：{calibre.get('llm_model') or '—'}",
         f"- 嵌入模型：{calibre.get('embedding_model') or '—'}",
         f"- prompt 版本：{calibre.get('prompt_version') or '—'}"
         f"（mode=websearch）",
         f"- 标签库版本：{calibre.get('library_version') or '—'}",
         f"- 数据集：{calibre.get('dataset_id') or '—'}",
-        f"- 搜索供应商：{calibre.get('search_provider') or '—'}",
         "",
         "## 逐片明细",
         "",

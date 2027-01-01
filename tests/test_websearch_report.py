@@ -1,4 +1,4 @@
-"""联网评测报告 v6 单测（Task 9）：按目录指标与过滤漏斗的口径钉死。
+"""联网评测报告单测（Task 9）：按目录指标与过滤漏斗的口径钉死。
 
 口径：
 - 名称比对沿用 `_normalize_name`（NFKC + 去全部空白 + 去尾缀「奖」）；
@@ -8,7 +8,7 @@
   再平均（不是由平均 P/R 推回）；
 - 漏斗：kept = 全部产出标签数、raw = kept + 被过滤条数、tag_valid =
   kept + 过滤原因不等于 CAUSE_CITATION 的条数；目录条目都没有
-  keyword_source 键（v5 行）→ funnel None。
+  tool_rounds 键（固定调用行）→ funnel None。
 
 真值形态（Task 7）：`{"directories": [dirName, …], "tags":
 {movieId: {dirName: [tagName, …]}}, "mismatched": [{"dir_name", "tag_name"}]}`
@@ -19,7 +19,10 @@ from __future__ import annotations
 
 import pytest
 
-from tagplatform.services.eval.websearch_report import assemble_websearch_report
+from tagplatform.services.eval.websearch_report import (
+    assemble_websearch_report,
+    render_websearch_report_md,
+)
 from tagplatform.services.eval.websearch_service import WebSearchMovieResult
 
 GT = {"directories": ["获奖情况/荣誉", "素材来源"],
@@ -38,20 +41,19 @@ def _tag(item):
             "reason": None, "evidence": []}
 
 
-def _dir_entry(dir_name, tags, dropped=(), *, flow="v6"):
-    """目录条目（v6 形态；flow="v5" 不带 keyword_source/keywords/elapsed_ms）。"""
+def _dir_entry(dir_name, tags, dropped=(), *, flow="multi_turn"):
+    """目录条目（多轮调用形态；flow="fixed" 不带 tool_rounds/elapsed_ms）。"""
     item = {"dir_id": f"dir-{dir_name}", "dir_name": dir_name,
             "queries": [], "hit_count": 0, "note": "",
             "tags": [_tag(tag) for tag in tags],
             "dropped": list(dropped)}
-    if flow == "v6":
-        item["keyword_source"] = "custom"
-        item["keywords"] = []
+    if flow == "multi_turn":
+        item["tool_rounds"] = []
         item["elapsed_ms"] = 5
     return item
 
 
-def _row(tt, ok=True, error=None, flow="v6", **dirs):
+def _row(tt, ok=True, error=None, flow="multi_turn", **dirs):
     """构造单片结果行：dirs = {目录名: (产出标签清单, 被过滤行清单)}。
 
     标签项为名称字符串或 (名称, tag_type) 二元组；ok=False 的失败行
@@ -104,10 +106,11 @@ def test_failed_movie_and_dropped_tags_do_not_count():
     assert award["n_movies"] == 1 and award["recall"] == 0.0
 
 
-def test_funnel_is_none_for_v5_rows():
-    """目录条目没有 keyword_source 键（v5 行）→ funnel None（漏斗是 v6 口径）。"""
+def test_funnel_is_none_for_fixed_rows():
+    """目录条目没有 tool_rounds 键（固定调用行）→ funnel None（漏斗是
+    多轮调用口径）。"""
     report = assemble_websearch_report(
-        [_row("tt1", flow="v5",
+        [_row("tt1", flow="fixed",
               **{"获奖情况/荣誉": (["第33届金鸡奖最佳影片"], [])})],
         {"status": "succeeded", "done": 1, "total": 1}, gt=GT)
     assert report["funnel"] is None
@@ -213,13 +216,33 @@ def test_mismatched_gt_tags_passthrough():
     assert no_gt["funnel"] == {"raw": 1, "tag_valid": 1, "kept": 1}
 
 
-def test_calibre_records_flow_and_keyword_source():
-    """calibre 增加 flow / keyword_source（meta["prompt"] 口径留痕）。"""
+def test_calibre_records_strategy_and_tools():
+    """calibre 记 strategy/tools（meta["prompt"] 口径留痕）；策略与工具
+    标识 join 串（「bocha、douban」），md 口径段输出策略/工具两行。"""
     report = assemble_websearch_report(
         [_row("tt1", **{"素材来源": (["小说改编"], [])})],
         {"status": "succeeded", "done": 1, "total": 1,
-         "prompt": {"mode": "websearch", "version": "websearch-v6",
-                    "flow": "v6", "keyword_source": "custom"}}, gt=GT)
-    assert report["calibre"]["flow"] == "v6"
-    assert report["calibre"]["keyword_source"] == "custom"
-    assert report["calibre"]["prompt_version"] == "websearch-v6"
+         "prompt": {"mode": "websearch", "version": "websearch-multi-turn",
+                    "strategy": "multi_turn", "tools": ["bocha", "douban"]}},
+        gt=GT)
+    assert report["calibre"]["strategy"] == "multi_turn"
+    assert report["calibre"]["tools"] == "bocha、douban"
+    assert report["calibre"]["prompt_version"] == "websearch-multi-turn"
+    md = render_websearch_report_md(report)
+    assert "策略：多轮调用（模型自主调用工具）" in md
+    assert "工具：bocha、douban" in md
+
+
+def test_calibre_fixed_strategy_md_line():
+    """固定调用：md 口径段输出固定调用的策略行与单工具行。"""
+    report = assemble_websearch_report(
+        [_row("tt1", **{"素材来源": (["小说改编"], [])})],
+        {"status": "succeeded", "done": 1, "total": 1,
+         "prompt": {"mode": "websearch", "version": "websearch-fixed",
+                    "strategy": "fixed", "tools": ["wikipedia"]}},
+        gt=GT)
+    assert report["calibre"]["strategy"] == "fixed"
+    assert report["calibre"]["tools"] == "wikipedia"
+    md = render_websearch_report_md(report)
+    assert "策略：固定调用（系统按固定检索词调用工具，模型抽取）" in md
+    assert "工具：wikipedia" in md

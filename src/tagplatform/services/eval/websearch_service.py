@@ -28,11 +28,11 @@ open 的 review/rereview/diagnostics 全链路不存在。
 `{"directories": [dirName, …], "tags": {movieId: {dirName: [tagName,
 …]}}, "mismatched": […]}` 快照，报告比对与 retry 重建共用。
 
-**单片结果行（v6）**：`WebSearchMovieResult.directories` 按目录分组
+**单片结果行**：`WebSearchMovieResult.directories` 按目录分组
 （produce 审计条目为序 + 标签自带 dir_id 兜底归组），条目带
-keyword_source/keywords/queries/hit_count/elapsed_ms（v6 审计键）与
-tags/dropped/note——v5 行没有 keyword_source 等键，报告按该键判漏斗
-口径（funnel None）。
+queries/hit_count/elapsed_ms（多轮调用审计键，固定调用行没有）与
+tags/dropped/note——报告按 tool_rounds 键判漏斗
+口径（固定调用行 funnel None）。
 
 **producer 注入**：registry 单例 `WebSearchProducer()` 无 run 级 settings；
 本服务起跑时按 run 级 settings 副本构造新实例并 `dataclasses.replace`
@@ -105,7 +105,12 @@ from tagplatform.services.generation.assemble import (
 from tagplatform.services.generation.base import GenerationPolicy, ProducedTag
 from tagplatform.services.generation.websearch.producer import (
     WebSearchProducer,
-    flow_prompt_version,
+    prompt_version_for,
+)
+from tagplatform.services.generation.websearch.strategy import (
+    STRATEGY_MULTI_TURN,
+    effective_search_tools,
+    validate_websearch_policy,
 )
 from tagplatform.services.tags.library import DIR_ONLINE, TagLibrary
 from tagplatform.services.tags.library_xlsx import library_from_xlsx
@@ -154,12 +159,12 @@ class WebSearchMovieResult:
 
     - `directories`：按目录分组的产出（`_movie_directories` 组装，以
       produce 审计条目为序）：条目含 `dir_id`/`dir_name`/`note`/`tags`
-      /`dropped` 与 v6 流程的 `keyword_source`/`keywords`/`queries`/
-      `hit_count`/`elapsed_ms`；`tags` 行 `{"tag_id","tag_name",
+      /`dropped` 与多轮调用流程的 `tool_rounds`/`tool_round_count`/`queries`
+      /`hit_count`/`elapsed_ms`；`tags` 行 `{"tag_id","tag_name",
       "tag_type","origin","reason","evidence":[{"description","url"}]}`，
-      `dropped` 行 `{"tag_id","tag_name","reason","cause"}`（v6 审计
-      过滤）。v5 行的条目没有 keyword_source/keywords/elapsed_ms 键
-      （报告按该键判漏斗口径）；
+      `dropped` 行 `{"tag_id","tag_name","reason","cause"}`（归纳审计
+      过滤）。固定调用行的条目没有 tool_rounds/elapsed_ms 等键
+      （报告按 tool_rounds 键判漏斗口径）；
     - `ok=False` 时 `error` 记最后一次 produce 异常（含异常类型名），
       directories 清空（半截产出不可信）；ok 片没有任何目录条目时
       （producer 提前返回）逐目录合成零产出条目——真值非空目录的召回
@@ -256,10 +261,10 @@ def _movie_directories(produced: list[ProducedTag], audit: dict,
     审计里没有条目的目录（测试替身、旧形态——Review Focus）按标签自带
     `dir_id` 补一个只含 `tags` 的条目，否则指标会凭空少算。
 
-    审计条目的 v6 专属键（keyword_source/keywords/elapsed_ms）与双发
-    审计键（ai_queries/search_error/second_hop）只在条目真的带了该
-    键时透传——v5 审计条目没有它们，结果行因此也没有（报告按
-    keyword_source 键判漏斗口径）。`note` 取审计条目的
+    审计条目的多轮调用专属键（tool_rounds/tool_round_count/elapsed_ms）与
+    双发审计键（ai_queries/search_error/second_hop）只在条目真的带了该
+    键时透传——固定调用审计条目没有它们，结果行因此也没有（报告按
+    tool_rounds 键判漏斗口径）。`note` 取审计条目的
     skipped_reason / dir_error（运行器没有 note 直传渠道）。
     `dir_names`（dir_id → 目录名）来自起跑库快照：审计条目缺 dir_name
     或补条目时回填，无映射 → 空串。
@@ -293,14 +298,14 @@ def _movie_directories(produced: list[ProducedTag], audit: dict,
             "tags": grouped.pop(dir_id, []),
             "dropped": entry.get("dropped") or [],
         }
-        # 双发审计的 AI 腿与二跳留痕：只在条目带了该键时透传（v5 单发
-        # /旧 run 审计没有，结果行不强加；报告层原样拷贝本行进
-        # report.json/live.json，无需另改）。v7 的工具轮次审计键
+        # 双发审计的 AI 腿与二跳留痕：只在条目带了该键时透传（固定调用
+        # 单发/旧 run 审计没有，结果行不强加；报告层原样拷贝本行进
+        # report.json/live.json，无需另改）。多轮调用的工具轮次审计键
         # （tool_rounds/tool_round_count）与交稿剥离留痕
         # （finalize_tools_stripped/post_finalize_tool_calls——2026-12-25
         # 指令遵循修复的量化口径）同一口径：带键即透传。
         for key in ("ai_queries", "search_error", "second_hop",
-                    "keyword_source", "keywords", "elapsed_ms",
+                    "elapsed_ms",
                     "tool_rounds", "tool_round_count",
                     "finalize_tools_stripped", "post_finalize_tool_calls",
                     "forced_finalize", "parse_retried", "citation_retried"):
@@ -322,11 +327,10 @@ def _empty_directories(job: "_WebSearchJob", note: str) -> list[dict]:
     列表——报告按（影片 × 目录）比对时该片真值不进分母，目录召回虚高，
     设计口径「真值非空而产出为空 → 精确率记空、召回率 0」落不了地。合成
     条目与正常条目同形（tags/dropped 空、queries/hit_count 无检索为 None、
-    note 取资产级 skipped_reason，缺省空串；双发审计键同为 None/缺省，
-    与 v5 正常条目一致）；v6/v7 run 补 null/空 的流程专属
-    键，v5 run 不带（漏斗按 keyword_source/tool_rounds 键判口径，不得被
-    合成条目误开）。目录清单取 run 真值快照的 directories（dir_id 经
-    起跑库快照回查，无同名目录 → 空串）。
+    note 取资产级 skipped_reason，缺省空串）；多轮调用 run 补 null/空
+    的智能体专属键，固定调用 run 不带（漏斗按 tool_rounds 键判口径，
+    不得被合成条目误开）。目录清单取 run 真值快照的 directories（dir_id
+    经起跑库快照回查，无同名目录 → 空串）。
     """
     gt_dirs = (job.gt or {}).get("directories") or []
     if not gt_dirs:
@@ -334,8 +338,8 @@ def _empty_directories(job: "_WebSearchJob", note: str) -> list[dict]:
     ids_by_name: dict[str, str] = {}
     for directory in job.context.library.dirs():
         ids_by_name.setdefault(directory.dir_name, directory.dir_id)
-    is_v6 = job.context.policy.websearch_flow == "v6"
-    is_v7 = job.context.policy.websearch_flow == "v7"
+    is_multi_turn = (job.context.policy.websearch_strategy
+                     == STRATEGY_MULTI_TURN)
     entries: list[dict] = []
     for name in gt_dirs:
         entry: dict = {
@@ -347,10 +351,7 @@ def _empty_directories(job: "_WebSearchJob", note: str) -> list[dict]:
             "tags": [],
             "dropped": [],
         }
-        if is_v6:
-            entry.update({"keyword_source": None, "keywords": [],
-                          "elapsed_ms": None})
-        if is_v7:
+        if is_multi_turn:
             entry.update({"tool_rounds": [], "tool_round_count": 0,
                           "elapsed_ms": None})
         entries.append(entry)
@@ -474,7 +475,9 @@ class WebSearchEvalService:
         effective_root 的进程 override/settings，起跑快照进 job）。
 
         校验序：数据集/gt 文件可读（联网格式，表头不符阻断）→ 真值目录
-        都在库的 dir_online 集合 → 选片非空 → concurrency ≥ 1 → 库就绪 →
+        都在库的 dir_online 集合 → 选片非空 → concurrency ≥ 1 → 策略/
+        工具组合（validate_websearch_policy，ValueError 转
+        EvalValidationError）→ 库就绪 →
         Busy/上限（仍在校验段最后一位：自有活跃集合 + 对端评测服务 probe
         的活跃计数合计）。校验失败抛 `EvalValidationError`（不占活跃
         集合）；合计达 `eval_max_active_runs` 抛 `RunBusyError`。
@@ -526,15 +529,24 @@ class WebSearchEvalService:
             raise EvalValidationError("评测影片集为空：选片结果 0 部")
         if concurrency < 1:
             raise EvalValidationError(f"concurrency 必须 ≥ 1（收到 {concurrency}）")
+        # 联网策略校验（并发之后、装配之前——校验失败不占活跃集合）：
+        # 策略词表 / 工具词表 / 工具个数组合由 validate_websearch_policy
+        # 把关（ValueError 转 EvalValidationError）；policy=None 按缺省
+        # 策略（multi_turn + 默认工具集）放行
+        if policy is None:
+            policy = GenerationPolicy()
+        try:
+            validate_websearch_policy(policy.websearch_strategy,
+                                      policy.search_tools)
+        except ValueError as exc:
+            raise EvalValidationError(str(exc)) from None
         run_settings = self.settings.model_copy()
         # 装配一次（快照语义）：库/策略在起跑时定格——干跑循环只走
         # build_spec（纯内存），run 中途改库行不影响本 run 产出。
         # producer 替换为 run 级 settings 副本构造的实例（produce 无
         # settings kwarg，settings 经实例持有——见模块 docstring）
         context = load_assembly_context(
-            "websearch",
-            json.dumps(asdict(policy)) if policy is not None else "",
-            library=library)
+            "websearch", json.dumps(asdict(policy)), library=library)
         if context.library is None:
             raise EvalValidationError("标签库未就绪，无法启动联网搜索评测")
         library = context.library
@@ -585,16 +597,15 @@ class WebSearchEvalService:
                            if library_xlsx_md5 else {})},
             "policy": {key: value for key, value in asdict(context.policy).items()
                        if key != "generation_batch"},
-            # prompt 口径版本按流程开关取（v5 起跑记 websearch-v5，不读
-            # producer 类属性——那只是缺省流程的版本）；keyword_source 是
-            # v6 专属口径（v5 无关键字来源、v7 检索词由模型自主决定），
-            # 只 v6 run 落该键
+            # prompt 口径版本按策略取（fixed 起跑记 websearch-fixed，不读
+            # producer 类属性——那只是缺省策略的版本）；strategy 与实际
+            # 使用的有效工具集（None 未指定按策略取默认集）一并留痕
             "prompt": {"mode": "websearch",
-                       "version": flow_prompt_version(context.policy),
-                       "flow": context.policy.websearch_flow,
-                       **({"keyword_source":
-                           context.policy.websearch_keyword_source}
-                          if context.policy.websearch_flow == "v6" else {})},
+                       "version": prompt_version_for(context.policy),
+                       "strategy": context.policy.websearch_strategy,
+                       "tools": list(effective_search_tools(
+                           context.policy.websearch_strategy,
+                           context.policy.search_tools))},
             "llm_model": getattr(self._llm, "model", ""),
             "embedding_model": getattr(self._embedder, "name", ""),
             # 在途 LLM 预算留痕（eval-concurrent 2026-12，spec §4.1）：起跑
@@ -888,8 +899,8 @@ class WebSearchEvalService:
 
         每次尝试：load（数据集快照根）→ build_spec（起跑装配快照渲染，
         纯内存零 DB）→ produce（不写库；协议无 session 形参——producer
-        本不落库）。produce 传空 audit_out 收目录审计条目（v6 漏斗与
-        keyword_source 口径），产出经 `_movie_directories` 按目录分组；
+        本不落库）。produce 传空 audit_out 收目录审计条目（漏斗口径），
+        产出经 `_movie_directories` 按目录分组；
         ok 片没有任何目录条目时（producer 提前返回，如片名为空）逐目录
         合成零产出条目（`_empty_directories`——真值非空目录的召回如实
         记 0）。produce 失败清空产出（半截产出不可信）。内容从起跑快照
@@ -1000,6 +1011,20 @@ class WebSearchEvalService:
             raise EvalValidationError(
                 "该 run 无起跑指纹（早于重试特性），无法安全重试——"
                 "请重跑全量评测")
+
+        # ---- 锁外：策略反解（改名前记录入场即拒）----
+        # 指纹守卫的 missing 检查之后（controller ruling 2027-01）：没有
+        # 指纹的 run 是 retry 特性之前的，先按「无起跑指纹」拒——policy
+        # 键缺失（早于策略字段的 run）也落回这里，不以裸 KeyError 逃逸。
+        # 改名上线时 retry 特性已在、改名期的 run 必有指纹，此处反解其
+        # 旧字段策略：重建抛 TypeError 即在改写任何文件之前转校验错误，
+        # 不让错误流到工作线程里变成逐片失败。此处重建的 policy 在后面
+        # job 重建处直接复用。
+        try:
+            policy = GenerationPolicy(**meta["policy"])
+        except TypeError as exc:
+            raise EvalValidationError(
+                "该 run 保存于策略字段改名之前，无法重试——请重新起跑") from exc
         try:
             xlsx_bytes = Path(xlsx_path).read_bytes()
         except OSError:
@@ -1117,9 +1142,10 @@ class WebSearchEvalService:
         _dump_json(source / "meta.json", new_meta)
 
         # job 重建（守卫后的库重载 + policy 反解 + producer 按 run 级
-        # settings 副本重建——镜像 start；gt 快照从 meta 重建）
+        # settings 副本重建——镜像 start；gt 快照从 meta 重建）。policy
+        # 已在入场策略反解处建好（同一 meta["policy"]，未在中途改动），
+        # 直接复用不重复重建
         library = library_from_xlsx(xlsx_bytes)
-        policy = GenerationPolicy(**new_meta["policy"])
         run_settings = self.settings.model_copy()
         context = load_assembly_context(
             "websearch", json.dumps(asdict(policy)), library=library)

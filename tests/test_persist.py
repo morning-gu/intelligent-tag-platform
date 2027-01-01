@@ -16,7 +16,7 @@
   检索是"线索"，奖项名称与素材来源必须过人工；重跑只清本模式自己的待审
   行；
 - 唯一索引兜底：同批重复产出只落一行（第二个被跳过）；
-- 泛化值（v6）：`tag_type="val_generalized"` 的库内命中行把实际值写进
+- 泛化值（联网多轮调用流程）：`tag_type="val_generalized"` 的库内命中行把实际值写进
   `candidate_name`——同一库内标签（tag_id）下允许多个实际值共存
   （`ux_pre_tag_catalog` 已随 v4_0005 取消），去重键含实际值；
 - 契约校验：catalog 缺 tag_id / 泛化值缺实际值 / generated 缺 dir_id /
@@ -323,7 +323,7 @@ def test_websearch_rerun_keeps_finalized(session):
     assert session.query(PreAssetTag).count() == 1
 
 
-# ---------- 泛化值入库（v6：同库内标签下多个实际值） ----------
+# ---------- 泛化值入库（联网多轮调用流程：同库内标签下多个实际值） ----------
 
 
 def _seed_award_tag(session):

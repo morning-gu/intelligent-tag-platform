@@ -15,11 +15,10 @@ v2 重构：每个 `dir_online` 目录独立一次 LLM 调用，输出统一为�
 - 单条畸形元素（缺键、类型不对、名称过长/占位、tag_id 不在词表、
   重名/重复）**降级丢弃**并告警——一条坏数据不该毁掉整轮。
 
-v6 增量（关键字检索 + 引用取证）：关键字生成分支的 `keywords` 清洗
-（`parse_websearch_keywords`），标签归纳分支的 `tag_id + tag_name +
-reason` 逐条校验（`parse_websearch_summary`，引用先于去重名额）——
-校验不过的标签不再只计数，而是带着原因（`CAUSE_*`）进 `dropped`，
-供审计与评测漏斗展示；引用写法变体归一在 `extract_citations`。
+归纳分支（`tag_id + tag_name + reason` 逐条校验，
+`parse_websearch_summary`，引用先于去重名额）——校验不过的标签不再
+只计数，而是带着原因（`CAUSE_*`）进 `dropped`，供审计与评测漏斗展示；
+引用写法变体归一在 `extract_citations`。
 
 分层红线：本模块不得 import fastapi（设计文档 §9.4）。
 """
@@ -45,15 +44,7 @@ logger = logging.getLogger(__name__)
 MAX_NAME_CHARS = 200
 _MAX_REASON_CHARS = 200
 
-# ---- v6 关键字生成分支 ----
-
-#: 最多保留的检索关键字数（prompt 约束 2-5 个，解析侧兜底）
-MAX_KEYWORDS = 5
-
-#: 单个关键字长度上限：超长视为长句，直接丢弃
-MAX_KEYWORD_CHARS = 30
-
-# ---- v6 标签归纳分支 ----
+# ---- 标签归纳分支 ----
 
 #: 归纳 reason 落库截断长度（引用提取用模型给出的完整 reason）
 MAX_SUMMARY_REASON_CHARS = 500
@@ -69,24 +60,15 @@ CAUSE_CITATION = "未引用有效资料"
 #: 括号）；编号是否落在资料范围内由调用方按 hit_count 判断
 _CITATION_RE = re.compile(r"[\[【]\s*(\d+(?:\s*[,，]\s*\d+)*)\s*[\]】]")
 
-#: 关键字黑名单（2026-12-18 用户拍板）：提名/入围/候选类关键字会把提名
-#: 名单页拉进检索资料（获奖口径只认实际获奖），清洗阶段确定性丢弃——
-#: prompt 规则层的同款约束挡不住模型偶尔照写，这里是兜底
-_BANNED_KEYWORD_RE = re.compile(
-    r"提名|入围|候选|nomination|nominated", re.IGNORECASE)
-
 #: 泛化值 tag_name 的尾部括号附注（如「第45届奥斯卡金像奖最佳影片
 #: （Best Motion Picture of the Year，《教父》，制片人…）」→「第45届
 #: 奥斯卡金像奖最佳影片」）：prompt 规则层已约束不写附注，模型偶尔照写
 #: 时解析侧确定性剥除（全角（）/半角()，可多段连续剥；中缀括号如机构
-#: 缩写保留不动）——与 `_BANNED_KEYWORD_RE` 同款「prompt 规则 + 解析
-#: 兜底」双保险
+#: 缩写保留不动）——「prompt 规则 + 解析兜底」双保险
 _TRAILING_PAREN_RE = re.compile(r"[\(（][^()（）]*[\)）]\s*$")
 
 __all__ = [
     "MAX_NAME_CHARS",
-    "MAX_KEYWORDS",
-    "MAX_KEYWORD_CHARS",
     "MAX_SUMMARY_REASON_CHARS",
     "CAUSE_FORMAT",
     "CAUSE_TAG_ID",
@@ -102,7 +84,6 @@ __all__ = [
     "normalize_name",
     "strip_trailing_parenthetical",
     "parse_websearch_output",
-    "parse_websearch_keywords",
     "parse_websearch_summary",
     "extract_citations",
 ]
@@ -146,9 +127,8 @@ def strip_trailing_parenthetical(name: str) -> str:
     """剥掉泛化值 tag_name 尾部的括号附注段（`_TRAILING_PAREN_RE`）。
 
     只剥尾部（中缀括号如机构缩写保留）；全角/半角、多段连续剥并去首尾
-    空白。prompt 规则层已约束 tag_name 不写附注，这里是确定性兜底（与
-    `_BANNED_KEYWORD_RE` 同款双保险）；剥空返回空串，由调用方按
-    `CAUSE_NAME` 丢弃。
+    空白。prompt 规则层已约束 tag_name 不写附注，这里是确定性兜底；
+    剥空返回空串，由调用方按 `CAUSE_NAME` 丢弃。
     """
     while True:
         stripped = _TRAILING_PAREN_RE.sub("", name).rstrip()
@@ -261,48 +241,7 @@ def parse_websearch_output(
     return WebSearchDirOutput(new_tags=tuple(new_tags), dropped=dropped)
 
 
-# ---- v6：关键字生成分支的解析 ----
-
-
-def parse_websearch_keywords(content: str) -> tuple[str, ...]:
-    """解析关键字生成分支的 `{"keywords": [...]}`，清洗后最多 5 个。
-
-    清洗口径（设计 §3.1 + 2026-12-18 提名词禁令）：去首尾空白、去空、按
-    casefold 去重、丢弃超过 `MAX_KEYWORD_CHARS` 字的（长句）、**丢弃含
-    「提名/入围/候选/nomination/nominated」的黑名单词**（提名类关键字把
-    提名名单页拉进资料——获奖口径只认实际获奖，dddd 实测 12 个获奖 FP
-    多源于此），最多保留 `MAX_KEYWORDS` 个。结构性问题（非 JSON 对象、
-    keywords 不是数组）抛 `LLMParseError`，由 producer 走纠正重试；缺键
-    与 null 视为无产出（空元组）。
-    """
-    data = _load_object(content)
-    if "keywords" not in data:
-        return ()
-    value = data["keywords"]
-    if value is None:
-        return ()
-    if not isinstance(value, list):
-        raise LLMParseError(
-            f"LLM 输出的 keywords 不是 JSON 数组（{type(value).__name__}）")
-    keywords: list[str] = []
-    seen: set[str] = set()
-    for raw in value:
-        keyword = str(raw or "").strip()
-        if not keyword or len(keyword) > MAX_KEYWORD_CHARS:
-            continue
-        if _BANNED_KEYWORD_RE.search(keyword):
-            continue
-        key = keyword.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        keywords.append(keyword)
-        if len(keywords) >= MAX_KEYWORDS:
-            break
-    return tuple(keywords)
-
-
-# ---- v6：标签归纳分支的解析与校验 ----
+# ---- 标签归纳分支的解析与校验 ----
 
 
 @dataclass(frozen=True)
