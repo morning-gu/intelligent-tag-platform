@@ -1262,11 +1262,10 @@ def test_retry_guard_legacy_run_missing_keys(websearch_setup):
         svc.retry(run_id)
 
 
-def test_retry_guard_policy_saved_before_rename(websearch_setup):
-    """改名前保存的 run：策略含旧字段 → 入场即拒，返回校验错误。"""
+def test_retry_guard_policy_saved_before_rename(websearch_setup, tmp_path):
+    """改名期 run（retry 特性已在、必有指纹）：策略含旧字段 → 入场即拒。"""
     svc, _ = websearch_setup()
-    run_id = svc.start("websearch", {"mode": "all"},
-                       library=try_load_library(), wait=True)
+    run_id = _retry_start_ws(svc, tmp_path, wait=True)
     meta_path = _run_dir(svc, run_id) / "meta.json"
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     meta["policy"] = {
@@ -1275,6 +1274,19 @@ def test_retry_guard_policy_saved_before_rename(websearch_setup):
         "websearch_flow": "v7", "search_provider": "bocha"}
     meta_path.write_text(json.dumps(meta), encoding="utf-8")
     with pytest.raises(EvalValidationError, match="策略字段改名之前"):
+        svc.retry(run_id)
+
+
+def test_retry_guard_no_policy_key_hits_fingerprint(websearch_setup):
+    """无 policy 键的 meta（早于策略字段的 run）→ 指纹守卫 400，不是 KeyError。"""
+    svc, _ = websearch_setup()
+    run_id = svc.start("websearch", {"mode": "all"},
+                       library=try_load_library(), wait=True)
+    meta_path = _run_dir(svc, run_id) / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta.pop("policy")
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(EvalValidationError, match="无起跑指纹"):
         svc.retry(run_id)
 
 

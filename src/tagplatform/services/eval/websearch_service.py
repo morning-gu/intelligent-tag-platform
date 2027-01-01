@@ -995,17 +995,6 @@ class WebSearchEvalService:
         if not isinstance(meta, dict):
             raise EvalValidationError(f"原评测 meta 不可读：{run_id}")
 
-        # ---- 锁外：策略反解（改名前记录入场即拒）----
-        # meta 可读之后、其余守卫之前（否则没有库指纹的旧记录会先被指纹
-        # 守卫挡住，走不到这里）：改名前保存的策略里是旧字段，重建抛
-        # TypeError——在改写任何文件之前转校验错误，不让错误流到工作线程
-        # 里变成逐片失败。此处重建的 policy 在后面 job 重建处直接复用。
-        try:
-            policy = GenerationPolicy(**meta["policy"])
-        except TypeError as exc:
-            raise EvalValidationError(
-                "该 run 保存于策略字段改名之前，无法重试——请重新起跑") from exc
-
         # ---- 锁外早判：显然在跑的 run 直接拒（锁内终判仍在，防竞态）----
         with self._lock:
             state = self._runs.get(run_id)
@@ -1022,6 +1011,20 @@ class WebSearchEvalService:
             raise EvalValidationError(
                 "该 run 无起跑指纹（早于重试特性），无法安全重试——"
                 "请重跑全量评测")
+
+        # ---- 锁外：策略反解（改名前记录入场即拒）----
+        # 指纹守卫的 missing 检查之后（controller ruling 2027-01）：没有
+        # 指纹的 run 是 retry 特性之前的，先按「无起跑指纹」拒——policy
+        # 键缺失（早于策略字段的 run）也落回这里，不以裸 KeyError 逃逸。
+        # 改名上线时 retry 特性已在、改名期的 run 必有指纹，此处反解其
+        # 旧字段策略：重建抛 TypeError 即在改写任何文件之前转校验错误，
+        # 不让错误流到工作线程里变成逐片失败。此处重建的 policy 在后面
+        # job 重建处直接复用。
+        try:
+            policy = GenerationPolicy(**meta["policy"])
+        except TypeError as exc:
+            raise EvalValidationError(
+                "该 run 保存于策略字段改名之前，无法重试——请重新起跑") from exc
         try:
             xlsx_bytes = Path(xlsx_path).read_bytes()
         except OSError:
