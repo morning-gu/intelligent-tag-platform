@@ -133,3 +133,98 @@ def test_cast_line_truncates():
     text = _render_content_text(parse_content(data))
     assert f"角色{_MAX_CAST_LINES - 1}" in text
     assert f"角色{_MAX_CAST_LINES}" not in text
+
+
+# ---- FilmMaterial 即时渲染结构（开放二期 Task 6，spec §12.1 拍板 1/8） ----
+
+
+def test_film_material_text_by_scope(content_fixture):
+    """.text 按 scope 即时渲染：content 逐字节 = stage2_material；for_scenes
+    子集逐字节 = stage1_chunk_material（统一格式，无旧外层标题）。"""
+    from tagplatform.services.content.materials import (
+        stage1_chunk_material,
+        stage2_material,
+    )
+    from tagplatform.services.content.rendering import FilmMaterial
+
+    film = content_fixture.model_copy(deep=True)
+    film.content.scenes = [
+        film.content.scenes[0].model_copy(update={"scene_id": sid, "description": f"剧情{sid}"})
+        for sid in ("s1", "s2")
+    ]
+    material = FilmMaterial.build(film, {"script"}, None)
+    assert material.scope == "content"
+    assert material.text == stage2_material(film, {"script"})
+
+    subset = material.for_scenes({"s2"})
+    assert subset.scope == "scene"
+    assert subset.text == stage1_chunk_material(film, [film.content.scenes[1]], {"script"})
+    assert subset.known_ids == {"s2"}
+    assert subset.parts == ()
+
+
+def test_film_material_scene_texts_shape(content_fixture):
+    """scene_texts 保持 (sid, 块文本) 元组序（recovery 解包兼容），块含音频行
+    （audio=True 语义）——与 stage2 同款全片材料（audio=False）区分。"""
+    from tagplatform.services.content.materials import scene_block
+    from tagplatform.services.content.rendering import FilmMaterial
+
+    film = content_fixture.model_copy(deep=True)
+    film.content.scenes = [
+        scene.model_copy(update={"scene_id": sid, "background_music": "低沉弦乐"})
+        for sid, scene in zip(("s1", "s2"), film.content.scenes)
+    ]
+    material = FilmMaterial.build(film, None, ())
+    assert [sid for sid, _ in material.scene_texts] == ["s1", "s2"]
+    scenes_by_id = {scene.scene_id: scene for scene in film.content.scenes}
+    for sid, block in material.scene_texts:
+        assert block == scene_block(scenes_by_id[sid], None, audio=True)
+        assert block.startswith("- scene_id：")
+        assert "背景音乐：低沉弦乐" in block
+    assert "背景音乐" not in material.text  # .text 走 stage2（无音频行）
+    assert [sid for sid, _ in material.for_scenes({"s2"}).scene_texts] == ["s2"]
+
+
+def test_for_character_single_target(content_fixture):
+    """for_character 恒单角色：material.text 逐字节 = character_material；
+    「目标角色：」单行、出场块人物情绪仅目标角色；未知角色 raise ValueError。"""
+    import pytest
+
+    from tagplatform.schemas.content import Character, CharacterEmotion
+    from tagplatform.services.content.materials import character_material
+    from tagplatform.services.content.rendering import FilmMaterial
+
+    film = content_fixture.model_copy(deep=True)
+    film.asset.title = "渡口"
+    film.content.characters = [
+        Character(character_id="c_a", name="甲", description="船长", aliases=["老大"]),
+        Character(character_id="c_b", name="乙", description="新船员"),
+        Character(character_id="c_c", name="丙", description="医生"),
+    ]
+    base = film.content.scenes[0]
+    film.content.scenes = [
+        base.model_copy(update={
+            "scene_id": "S01", "description": "甲乙丙同场",
+            "character_ids": ["c_a", "c_b", "c_c"],
+            "character_emotions": [
+                CharacterEmotion(character="甲", emotion="沉稳"),
+                CharacterEmotion(character="乙", emotion="紧张"),
+                CharacterEmotion(character="丙", emotion="镇定"),
+            ],
+        }),
+        base.model_copy(update={"scene_id": "S02", "description": "甲乙同场", "character_ids": ["c_a", "c_b"]}),
+    ]
+    material = FilmMaterial.build(film, {"script"}, None)
+    mat = material.for_character("c_a")
+    assert [c.character_id for c in mat.characters] == ["c_a"]  # characters 恒 1 元组
+    assert mat.name_by_id == {"c_a": "甲"} and mat.id_by_name == {"甲": "c_a"}
+    assert mat.scene_ids == ("S01", "S02")
+    assert mat.material.known_ids == {"S01", "S02"}
+    text = mat.material.text
+    assert text == character_material(film, film.content.characters[0], {"script"})
+    assert "目标角色：\n- 甲：船长，别名：老大" in text
+    assert "人物列表：" not in text
+    assert "  人物情绪：\n  - 甲：沉稳" in text
+    assert "- 乙：紧张" not in text and "- 丙：镇定" not in text  # 第三角色情绪行不出现
+    with pytest.raises(ValueError, match="无效或不合格的目标角色"):
+        material.for_character("missing")

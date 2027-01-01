@@ -385,7 +385,7 @@ def _open_quality_scoring_output(text):
 
 
 def _open_scoring_output(text):
-    ids = re.findall(r"^- 场景：([^\s（]+)", text, re.M)
+    ids = _SCENE_BLOCK_RE.findall(text)
     rows = []
     for block in re.split(r"^- 标签：", text.split("## 待评估标签")[-1], flags=re.M)[1:]:
         name = block.splitlines()[0]
@@ -395,7 +395,7 @@ def _open_scoring_output(text):
 
 
 def _open_character_scoring_output(text):
-    ids = re.findall(r"^- 场景：([^\s（]+)", text, re.M)
+    ids = _SCENE_BLOCK_RE.findall(text)
     evidence = ids[:2]
     rows = []
     for block in re.split(r"^- 候选编号：", text.split("## 待评估标签")[-1], flags=re.M)[1:]:
@@ -410,7 +410,7 @@ def _open_character_scoring_output(text):
 
 
 def _open_scene_scoring_output(text):
-    ids = set(re.findall(r"^- 场景：([^\s（]+)", text, re.M))
+    ids = set(_SCENE_BLOCK_RE.findall(text))
     rows = []
     for block in re.split(r"^- 候选编号：", text.split("## 待评估标签")[-1], flags=re.M)[1:]:
         num = int(block.splitlines()[0].strip())

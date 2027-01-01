@@ -352,7 +352,7 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
             system = messages[0]["content"]
             body = messages[-1]["content"]
             if ":review:" in run_id:
-                scenes = re.findall(r"^- 场景：([^\s（]+)", body, re.M)
+                scenes = re.findall(r"^- scene_id：(\S+)$", body, re.M)
                 if system.startswith("## 开放标签纯文本质量评分"):
                     assert not scenes
                     review_calls.append(("quality", run_id, [], scenes))
@@ -380,13 +380,14 @@ def test_open_eval_scene_and_mixed_review_isolation_and_multi_scene_mounts(tmp_p
 
     content_review_calls = [c for c in review_calls if c[0] == "content"]
     scene_review_calls = [c for c in review_calls if c[0] == "scene"]
-    # 物理隔离：全片级走全片协议，场景级按批内编号合并同名标签且只携带对应场景材料
-    assert len(content_review_calls) == 1 and len(scene_review_calls) == 1
+    # 物理隔离：全片级走全片协议；场景级按 Target 分组（拍板 8）——
+    # 每场景一请求、材料只含本场景
+    assert len(content_review_calls) == 1 and len(scene_review_calls) == 3
     assert content_review_calls[0][3] == ["s1", "s2", "s3"]
-    scene_entries = scene_review_calls[0][2]
-    assert [bid for bid, _, _ in scene_entries] == [str(i) for i in range(1, len(scene_entries) + 1)]
-    assert [sid for _, _, sid in scene_entries] == sorted([sid for _, _, sid in scene_entries])
-    assert scene_review_calls[0][3] == ["s1", "s2", "s3"]
+    assert sorted(scenes for *_, scenes in scene_review_calls) == [["s1"], ["s2"], ["s3"]]
+    for _, request_rid, entries, scenes in scene_review_calls:
+        assert [bid for bid, _, _ in entries] == [str(i) for i in range(1, len(entries) + 1)]
+        assert {sid for _, _, sid in entries} == set(scenes)
 
     report = json.loads((run / "report.json").read_text(encoding="utf8"))
     assert report["summary"]["pass_rate"] == 1

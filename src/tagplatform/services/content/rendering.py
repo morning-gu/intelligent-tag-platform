@@ -4,11 +4,17 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from tagplatform.schemas import ContentJSON
-from tagplatform.schemas.content import Scene
+from tagplatform.schemas.content import Character, Scene
 from tagplatform.services.content.characters import (
     CharacterIndex,
     CharacterProfile,
     build_character_index,
+)
+from tagplatform.services.content.materials import (
+    character_material,
+    scene_block,
+    stage1_chunk_material,
+    stage2_material,
 )
 
 ALL_MODALITIES = frozenset(("script", "dialogue", "video"))
@@ -128,120 +134,109 @@ class CharacterMaterial:
 
 @dataclass(frozen=True)
 class FilmMaterial:
-    text: str
+    """选择/过滤结构：场景文本按消费方字段集即时渲染（spec §12.1 拍板 1）。
+
+    scope="content" 全片（`.text` = stage2_material）；scope="scene" 场景
+    子集（`.text` = stage1_chunk_material，`_selected` 为影片表序选中的
+    scene_id，`()` 表示全量）；scope="character" 角色级（仅
+    CharacterMaterial.material 使用，`.text` = character_material，
+    `_character` 为原始角色行）。`known_ids` 名称冻结（open_scoring/
+    recovery.py 消费）：证据可见集 = 被关键帧覆盖或场景块多于 scene_id
+    一行（等价旧「in framed or '\\n' in rendered」语义）。
+    """
+
+    content: ContentJSON
+    modalities: frozenset[str] | None
     parts: tuple
     known_ids: frozenset[str]
-    background: str = ""
-    scene_texts: tuple[tuple[str, str], ...] = ()
-    overview: str = ""
-    script_enabled: bool = True
-    _content: ContentJSON | None = field(default=None, repr=False, compare=False)
+    scope: str = "content"
+    _selected: tuple[str, ...] = field(default=(), repr=False, compare=False)
+    _character: Character | None = field(default=None, repr=False, compare=False)
     _characters: CharacterIndex | None = field(default=None, repr=False, compare=False)
 
     @property
-    def characters(self) -> CharacterIndex | None:
-        if self._characters is None and self._content is not None:
+    def characters(self) -> CharacterIndex:
+        if self._characters is None:
             object.__setattr__(
-                self, "_characters", build_character_index(self._content, self.known_ids)
+                self, "_characters", build_character_index(self.content, self.known_ids)
             )
         return self._characters
+
+    @property
+    def _scenes(self) -> tuple[Scene, ...]:
+        """当前 scope 携带的场景对象（影片表序）：`_selected` 为空表示全量
+        表序，否则按选中 scene_id 切片（scene 子集 / 角色出场场景）。"""
+        scenes = self.content.content.scenes
+        if not self._selected:
+            return tuple(scenes)
+        by_id = {scene.scene_id: scene for scene in scenes}
+        return tuple(by_id[sid] for sid in self._selected if sid in by_id)
+
+    @property
+    def text(self) -> str:
+        if self.scope == "scene":
+            return stage1_chunk_material(self.content, self._scenes, self.modalities)
+        if self.scope == "character":
+            return character_material(self.content, self._character, self.modalities)
+        return stage2_material(self.content, self.modalities)
+
+    @property
+    def scene_texts(self) -> tuple[tuple[str, str], ...]:
+        """(scene_id, 场景块文本) 序（recovery scene_order/取证解包兼容），
+        块按 scene_block(audio=True) 即时渲染。"""
+        return tuple(
+            (scene.scene_id, scene_block(scene, self.modalities, audio=True))
+            for scene in self._scenes
+        )
 
     @classmethod
     def build(cls, content, modalities, frames=()):
         active = ALL_MODALITIES if modalities is None else set(modalities)
-        script_enabled = "script" in active
         parts = tuple(frames or ()) if "video" in active else ()
         framed = {sid for p in parts if (sid := _frame_scene_id(p))}
-        overview = render_film_overview(content) if script_enabled else ""
-        background = render_film_background(content) if script_enabled else ""
-        lines = ["## 影片背景", background] if background else []
         visible = set()
-        scene_texts = []
-        if content.content.scenes:
-            lines.append("## 全片场景材料")
         for scene in content.content.scenes:
-            rendered = render_scene(scene, active)
-            scene_texts.append((scene.scene_id, rendered))
+            rendered = scene_block(scene, active, audio=True)
             if scene.scene_id in framed or "\n" in rendered:
                 visible.add(scene.scene_id)
-            lines.append(rendered)
-        visible_ids = frozenset(visible)
-        return cls(
-            _join(lines),
-            parts,
-            visible_ids,
-            background,
-            tuple(scene_texts),
-            overview,
-            script_enabled,
-            _content=content,
-        )
+        return cls(content, modalities, parts, frozenset(visible))
 
     def for_scenes(self, scene_ids) -> "FilmMaterial":
         allowed = frozenset(filter(None, scene_ids))
-        selected = tuple((sid, text) for sid, text in self.scene_texts if sid in allowed)
-        lines = ["## 影片背景", self.background] if self.background else []
-        if selected:
-            lines.append("## 场景材料")
-            lines.extend(text for _, text in selected)
+        base = self._selected or tuple(scene.scene_id for scene in self.content.content.scenes)
         return FilmMaterial(
-            _join(lines),
+            self.content,
+            self.modalities,
             _filter_frame_parts(self.parts, allowed),
             self.known_ids & allowed,
-            self.background,
-            selected,
-            self.overview,
-            self.script_enabled,
+            "scene",
+            tuple(sid for sid in base if sid in allowed),
             _characters=self._characters,
         )
 
-    def for_characters(
-        self, character_ids: Sequence[str], *, scene_heading: str = "角色出场场景材料"
-    ) -> CharacterMaterial:
+    def for_character(self, character_id: str) -> CharacterMaterial:
+        """单角色材料（spec §12.1 拍板 8：多角色 union 形态不存在）。"""
         index = self.characters
-        if index is None:
-            raise ValueError("当前影片材料未建立角色索引")
-        requested = list(dict.fromkeys(character_ids))
-        missing = [cid for cid in requested if cid not in index.by_id]
-        if missing:
-            raise ValueError(f"无效或不合格的目标角色：{', '.join(missing)}")
-        batch_chars = tuple(
-            sorted((index.by_id[cid] for cid in requested), key=lambda c: c.order)
-        )
-        name_by_id = {c.character_id: c.name for c in batch_chars}
-        id_by_name: dict[str, str] = {}
-        for c in batch_chars:
-            if c.name in id_by_name:
-                raise ValueError(f"本批目标角色存在重名：{c.name}")
-            id_by_name[c.name] = c.character_id
-        union_ids = index.union_scene_ids([c.character_id for c in batch_chars])
-        allowed = frozenset(union_ids)
-        selected = tuple((sid, text) for sid, text in self.scene_texts if sid in allowed)
-        blocks = []
-        if self.overview:
-            blocks.append("## 影片背景\n" + self.overview)
-        if batch_chars:
-            blocks.append(
-                render_target_characters(batch_chars, include_description=self.script_enabled)
-            )
-        if selected:
-            blocks.append("\n".join([f"## {scene_heading}", *(text for _, text in selected)]))
+        profile = index.by_id.get(character_id)
+        if profile is None:
+            raise ValueError(f"无效或不合格的目标角色：{character_id}")
+        allowed = frozenset(profile.visible_scene_ids)
         sub_material = FilmMaterial(
-            "\n\n".join(blocks),
+            self.content,
+            self.modalities,
             _filter_frame_parts(self.parts, allowed),
             self.known_ids & allowed,
-            self.overview,
-            selected,
-            self.overview,
-            self.script_enabled,
+            "character",
+            profile.visible_scene_ids,
+            _character=index.raw_by_id[character_id],
             _characters=index,
         )
         return CharacterMaterial(
             material=sub_material,
-            characters=batch_chars,
-            name_by_id=name_by_id,
-            id_by_name=id_by_name,
-            scene_ids=tuple(sid for sid, _ in selected),
+            characters=(profile,),
+            name_by_id={profile.character_id: profile.name},
+            id_by_name={profile.name: profile.character_id},
+            scene_ids=profile.visible_scene_ids,
         )
 
 

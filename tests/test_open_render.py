@@ -1,4 +1,4 @@
-from tagplatform.services.content.rendering import FilmMaterial, render_scene
+from tagplatform.services.content.rendering import FilmMaterial
 from tagplatform.services.generation.open.keyframes import (
     film_frame_parts,
     plan_scene_frames,
@@ -6,15 +6,19 @@ from tagplatform.services.generation.open.keyframes import (
 
 
 def test_sparse_modalities(content_fixture, tmp_path):
+    from tagplatform.services.content.materials import scene_block
+
     scene = content_fixture.content.scenes[0]
-    rendered_before = render_scene(scene)
-    assert rendered_before.splitlines()[0] == f"- 场景：{scene.scene_id}"
-    assert "ms）" not in rendered_before
-    scene.description = "  "
+    block = scene_block(scene, {"script", "dialogue"})
+    assert block.splitlines()[0] == f"- scene_id：{scene.scene_id}"
+    assert "ms）" not in block
+    scene.description = ""
     scene.dialogues = []
-    assert "剧情描述" not in render_scene(scene)
-    assert "台词" not in render_scene(scene)
-    assert "影片" not in FilmMaterial.build(content_fixture, {"video"}).text
+    sparse = scene_block(scene, {"script", "dialogue"})
+    assert "场景描述" not in sparse and "台词" not in sparse
+    text = FilmMaterial.build(content_fixture, {"video"}).text
+    assert "影片标题：" in text  # 统一头恒输出（spec §12.1 拍板 4）
+    assert "场景描述" not in text and "台词" not in text
     frames = tmp_path / "frames"
     frames.mkdir()
     (frames / f"{scene.scene_id}_frame_1.jpg").write_bytes(b"frame")
@@ -24,6 +28,8 @@ def test_sparse_modalities(content_fixture, tmp_path):
 
 
 def test_film_material_for_scenes_filters_text_and_keyframes(content_fixture, tmp_path):
+    from tagplatform.services.content.materials import stage1_chunk_material
+
     film = content_fixture.model_copy(deep=True)
     film.content.scenes = [
         film.content.scenes[0].model_copy(update={"scene_id": f"s{i}", "description": f"剧情{i}"})
@@ -37,9 +43,12 @@ def test_film_material_for_scenes_filters_text_and_keyframes(content_fixture, tm
     material = FilmMaterial.build(film, {"script", "video"}, parts)
 
     subset = material.for_scenes({"s3", "s1"})
-    assert "## 影片背景" in subset.text and "## 场景材料" in subset.text
-    assert subset.text.index("场景：s1") < subset.text.index("场景：s3")
-    assert "场景：s2" not in subset.text and "剧情2" not in subset.text
+    assert subset.scope == "scene"
+    assert subset.text == stage1_chunk_material(
+        film, [film.content.scenes[0], film.content.scenes[2]], {"script", "video"}
+    )
+    assert "剧情2" not in subset.text
+    assert [sid for sid, _ in subset.scene_texts] == ["s1", "s3"]
     assert subset.known_ids == {"s1", "s3"}
     frame_texts = [p["text"] for p in subset.parts if p.get("type") == "text"]
     assert len(subset.parts) == 4
@@ -47,9 +56,10 @@ def test_film_material_for_scenes_filters_text_and_keyframes(content_fixture, tm
     assert any("s1" in t for t in frame_texts) and any("s3" in t for t in frame_texts)
 
 
-def test_character_filtering_and_for_characters_material(content_fixture, tmp_path):
+def test_character_filtering_and_for_character_material(content_fixture, tmp_path):
     from tagplatform.schemas.content import Character, Dialogue
     from tagplatform.services.content.characters import build_character_index, eligible_character
+    from tagplatform.services.content.materials import character_material
 
     film = content_fixture.model_copy(deep=True)
     film.asset.title = "渡口"
@@ -130,35 +140,28 @@ def test_character_filtering_and_for_characters_material(content_fixture, tmp_pa
         "no_usable_material": 1,
     }
 
-    batch_mat = material.for_characters(["c2", "c1"])
+    single_mat = material.for_character("c1")
     assert material._characters is not None
     assert material.characters is material._characters
-    # 按影片角色表原序排列，标明各自可见场景，不含临时角色编号或路人
-    assert batch_mat.name_by_id == {"c1": "林舟", "c2": "沈川"}
-    assert batch_mat.id_by_name == {"林舟": "c1", "沈川": "c2"}
-    assert batch_mat.scene_ids == ("S01", "S02", "S03")
-    assert batch_mat.material.known_ids == {"S01", "S02", "S03"}
-    text = batch_mat.material.text
-    assert "## 影片背景" in text and "《渡口》" in text
-    assert "- 人物：" not in text
-    target_section = text.split("## 目标角色", 1)[1].split("## 角色出场场景材料", 1)[0]
-    assert "丙路人" not in target_section and "c1" not in target_section
-    assert "描述：即将退休的船长\n  - 出场场景：S01、S03" in target_section
-    assert "角色编号" not in target_section
-    assert "- 姓名：林舟\n  - 描述：即将退休的船长" in target_section
-    assert "- 姓名：沈川\n  - 描述：负责核对运单的新船员" in target_section
-    # S01 保留原文与路人对白，S04 未进入本批
+    # 单角色材料（spec §12.1 拍板 8）：characters 恒 1 元组，文本与统一角色材料逐字节一致
+    assert [c.character_id for c in single_mat.characters] == ["c1"]
+    assert single_mat.name_by_id == {"c1": "林舟"} and single_mat.id_by_name == {"林舟": "c1"}
+    assert single_mat.scene_ids == ("S01", "S03")
+    assert single_mat.material.known_ids == {"S01", "S03"}
+    text = single_mat.material.text
+    assert text == character_material(film, film.content.characters[0], {"script", "dialogue", "video"})
+    assert "目标角色：\n- 林舟：即将退休的船长" in text
+    assert "人物列表：" not in text and "角色编号" not in text
+    # S01 保留原文与路人对白，S04 未进入本材料
     assert "丙路人在旁提醒" in text and "风浪太大" in text
-    assert "场景：S04" not in text
-    frame_texts = [p["text"] for p in batch_mat.material.parts if p.get("type") == "text"]
-    assert len(frame_texts) == 3 and all("S04" not in t for t in frame_texts)
+    assert "S04" not in text
+    frame_texts = [p["text"] for p in single_mat.material.parts if p.get("type") == "text"]
+    assert len(frame_texts) == 2 and all("S04" not in t for t in frame_texts)
 
-    # 关闭 script 模态时仍按原始姓名与描述筛选，但隐藏梗概与角色描述，保留姓名与可见场景
-    no_script = FilmMaterial.build(film, {"dialogue"}, ()).for_characters(["c1"])
-    assert "剧情梗概" not in no_script.material.text
-    assert "即将退休的船长" not in no_script.material.text
-    assert "- 姓名：林舟\n  - 出场场景：S01\n" in no_script.material.text
-    assert "角色编号" not in no_script.material.text
+    # 仅 dialogue 模态时按原始姓名与描述筛选，S03 无台词无帧不可见
+    no_script = FilmMaterial.build(film, {"dialogue"}, ()).for_character("c1")
+    assert "目标角色：\n- 林舟：即将退休的船长" in no_script.material.text
+    assert "人物列表：" not in no_script.material.text
     assert no_script.material.parts == ()
     # 关闭 script 且仅 dialogue 模态时，S03 无台词无帧，因此仅 S01 可见
     assert no_script.scene_ids == ("S01",)
