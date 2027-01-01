@@ -890,50 +890,66 @@ def test_end_to_end_character_pipeline_modes_and_regressions(tmp_path, content_f
     assert audit["usage"].get("calls", 0) == expected_calls
 
 
-def test_character_scoring_batches_independent_of_generation_batch_size(tmp_path, content_fixture):
+def test_character_whitespace_name_raw_display_and_clean_key_binding(tmp_path, content_fixture):
+    """终审 Minor #3 钉现状（行为不改）：目标角色姓名带首尾空白时，材料
+    目标角色行显示原文姓名（raw），id_by_name 以清洗名为键（verbatim raw
+    名不是键——绑定位对未归一回显会拒绝）。现状收场：统一生成协议 parse
+    侧（open/parse.py Proposal.read）先 clean() 归一模型回显，raw 回显实绑
+    成功（invalid_routes 不触发）——优雅收场靠协议归一而非弃权；全程无崩溃。
+    若移除 parse 归一，绑定位将经 invalid_routes 优雅弃权（generate_characters
+    的 character_id None 分支）。"""
     from tagplatform.schemas.content import Character
-    from tagplatform.schemas.generation import OpenGenerationBatch
+    from tagplatform.services.content.rendering import FilmMaterial
 
     film = content_fixture.model_copy(deep=True)
+    film.asset.title = "渡口"
     film.content.characters = [
-        Character(character_id=f"c{i}", name=f"角色{i}", description=f"描述{i}") for i in (1, 2, 3)
+        Character(character_id="c2", name=" 沈川 ", description="负责核对运单的新船员"),
     ]
     base = film.content.scenes[0]
     film.content.scenes = [
-        base.model_copy(update={"scene_id": f"s{i}", "description": f"剧情{i}", "character_ids": ["c1", "c2", "c3"]})
-        for i in (1, 2)
+        base.model_copy(update={"scene_id": "s1", "description": "s1剧情", "character_ids": ["c2"]}),
+        base.model_copy(update={"scene_id": "s2", "description": "s2剧情", "character_ids": ["c2"]}),
+        base.model_copy(update={"scene_id": "s3", "description": "s3剧情", "character_ids": []}),
     ]
     lib = TagLibrary(
         [Directory("dch", "人物性格", DIR_DYNAMIC, "character")],
         [TagDef("tch", "dch", "重信守诺", description="角色词")],
     )
-    judge_batches_by_size = {}
-    for char_batch_size in (1, 3):
-        judge_seen = []
+    seen_stages = []
 
-        class SpyClient(MockLLMClient):
-            def complete(self, messages, run_id, json_mode=True):
-                if ":judge:" in run_id:
-                    judge_seen.append((run_id, messages[-1]["content"]))
-                return super().complete(messages, run_id)
+    class SpyMock(MockLLMClient):
+        def complete(self, messages, run_id, json_mode=True):
+            seen_stages.append((run_id, messages[0]["content"], messages[-1]["content"]))
+            return super().complete(messages, run_id)
 
-        spec = GenerationSpec(
-            "t",
-            f"b{char_batch_size}",
-            film,
-            GenerationPolicy(dir_ids=["dch"], generation_batch=OpenGenerationBatch(1, 1, char_batch_size)),
-            "",
-            "run",
-            library=lib,
-        )
-        cfg = Settings(use_mock_llm=True, open_library_enabled=False, mtg_modalities="script")
-        tags = pipeline.run_open_generation(
-            spec, SpyClient(), MockEmbedder(), settings=cfg, report_dir=tmp_path
-        )
-        assert sorted(t.target_id for t in tags) == ["c1", "c2", "c3"]
-        judge_batches_by_size[char_batch_size] = judge_seen
+    cfg = Settings(
+        use_mock_llm=True,
+        open_library_enabled=True,
+        mtg_modalities="script",
+        mtg_scene_batch_size=3,
+        mtg_directory_batch_size=1,
+    )
+    spec = GenerationSpec("t", "char_ws", film, GenerationPolicy(dir_ids=["dch"]), "", "r-ws", library=lib)
+    tags = pipeline.run_open_generation(
+        spec, SpyMock(), MockEmbedder(), settings=cfg, report_dir=tmp_path
+    )
+    audit = json.loads((tmp_path / "char_ws.json").read_text(encoding="utf8"))
 
-    assert judge_batches_by_size[1] == judge_batches_by_size[3]
+    # 材料目标角色行显示原文姓名（raw，含首尾空白），mock 原样回显该 raw 名
+    char_bodies = [b for _, sys_prompt, b in seen_stages if sys_prompt.startswith("## 角色级标签生成任务")]
+    assert len(char_bodies) == 1
+    assert "目标角色：\n-  沈川 ：负责核对运单的新船员" in char_bodies[0]
+    assert '"character": " 沈川 "' in audit["character"]["requests"][0]["raw"]
+    # id_by_name 以清洗名为键：verbatim raw 名不是键（绑定位拒绝未归一回显）
+    material = FilmMaterial.build(film, {"script"}, ()).for_character("c2")
+    assert material.id_by_name == {"沈川": "c2"}
+    assert " 沈川 " not in material.id_by_name
+    # 现状：parse 侧 clean() 先归一回显 → raw 回显实绑成功，无 invalid_routes、无崩溃
+    assert not audit["character"].get("invalid_routes")
+    assert [(t.target_type, t.target_id, t.target_name, t.tag_id, t.tag_name) for t in tags] == [
+        ("character", "c2", "沈川", "tch", "重信守诺")
+    ]
 
 
 def test_mount_catalog_hits_quota_toggle(content_fixture):

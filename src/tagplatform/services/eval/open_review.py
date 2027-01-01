@@ -112,8 +112,6 @@ def _unreviewable(reason):
 
 
 def _character_unreviewable_reason(character_id, char_index):
-    if char_index is None:
-        return f"当前影片材料未建立角色索引，无法评审角色 {character_id}"
     if character_id in char_index.duplicate_ids:
         return f"目标角色 {character_id} 在影片角色表中存在重复冲突 ID，无法评审"
     if character_id not in char_index.raw_by_id:

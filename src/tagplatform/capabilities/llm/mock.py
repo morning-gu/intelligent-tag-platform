@@ -8,7 +8,10 @@ closed 生成统一走模式 D 的评分腿 prompt（system/user 消息结构）
 - 模式 B（开放生成，2026-12 远端重写）：二阶段全片档（prompt 以
   `## 二阶段` 起头）走 `_open_generation(text, film=True)` 产出「多线
   叙事」候选，单场档走 film=False 产出「情感张力/人物冲突/情绪对峙」
-  候选（含 desc/dir/scenes/reason，场景行从 `- 场景：` 行解析）；
+  候选（含 desc/dir/scenes/reason，场景行解析与评分腿同锚
+  `- scene_id：`——2027-01 统一材料渲染层；角色级
+  `_open_character_generation` 解析 `目标角色：` 节角色行与
+  `- scene_id：` 场景块首行（单角色材料，二期 Task 5 切换））；
   开放评分走 `_open_scoring_output`（解析 `## 待评估标签` 节逐标签
   产出 relevance/semantics/value_scores 复合契约）；
 - 模式 C（联网搜索）：prompt 首行即 `## 联网搜索标签生成` 标志节；v2 起
@@ -260,7 +263,7 @@ def _rerank_output(text: str, run_id: str) -> dict:
 
 
 def _open_generation(text, film):
-    ids = re.findall(r"^- 场景：([^\s（]+)", text, re.M)
+    ids = _SCENE_BLOCK_RE.findall(text)
     directory = re.search(r"^## 目标目录\n- (.+)$", text, re.M)
     if not directory or not ids:
         return {"tags":[]}
@@ -276,8 +279,19 @@ def _open_generation(text, film):
 
 
 def _open_character_generation(text):
-    ids = re.findall(r"^- 场景：([^\s（]+)", text, re.M)
-    char_names = re.findall(r"^- 姓名：(.+)$", text, re.M)
+    """角色级生成（二期 Task 5 单角色材料）：解析 `目标角色：` 节行（统一
+    材料的目标角色行 `- {name}：…`，节内连续行解析避免误吞出场场景块的
+    `- scene_id：` 行）与 `_SCENE_BLOCK_RE` 场景块——每角色 × 每目录一行，
+    reason 引用前两个场景 id；出场场景块不足 2 个时返回空（生成侧
+    MIN_CHARACTER_EVIDENCE_SCENES 门槛的镜像）。"""
+    ids = _SCENE_BLOCK_RE.findall(text)
+    target_section = text.partition("目标角色：\n")[2]
+    char_names = []
+    for line in target_section.splitlines():
+        name = re.match(r"^- ([^：\n]+)：", line)
+        if not name:
+            break
+        char_names.append(name.group(1))
     dir_section = text.split("## 目标目录", 1)[1] if "## 目标目录" in text else ""
     dirs = re.findall(r"^- (.+)$", dir_section, re.M)
     if not char_names or not dirs or len(ids) < 2:
@@ -314,7 +328,7 @@ def _open_quality_scoring_output(text):
 
 
 def _open_scoring_output(text):
-    ids = re.findall(r"^- 场景：([^\s（]+)", text, re.M)
+    ids = _SCENE_BLOCK_RE.findall(text)
     rows = []
     for block in re.split(r"^- 标签：", text.split("## 待评估标签")[-1], flags=re.M)[1:]:
         name = block.splitlines()[0]
@@ -324,7 +338,7 @@ def _open_scoring_output(text):
 
 
 def _open_character_scoring_output(text):
-    ids = re.findall(r"^- 场景：([^\s（]+)", text, re.M)
+    ids = _SCENE_BLOCK_RE.findall(text)
     evidence = ids[:2]
     rows = []
     for block in re.split(r"^- 候选编号：", text.split("## 待评估标签")[-1], flags=re.M)[1:]:
@@ -339,7 +353,7 @@ def _open_character_scoring_output(text):
 
 
 def _open_scene_scoring_output(text):
-    ids = set(re.findall(r"^- 场景：([^\s（]+)", text, re.M))
+    ids = set(_SCENE_BLOCK_RE.findall(text))
     rows = []
     for block in re.split(r"^- 候选编号：", text.split("## 待评估标签")[-1], flags=re.M)[1:]:
         num = int(block.splitlines()[0].strip())

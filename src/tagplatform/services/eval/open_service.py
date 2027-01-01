@@ -501,7 +501,6 @@ class OpenEvalService:
                 mtg_modalities=",".join(meta["modalities"]),
                 mtg_scene_batch_size=batch.scenes,
                 mtg_directory_batch_size=batch.directories,
-                mtg_character_batch_size=batch.characters,
             )
         )
         attempts = []

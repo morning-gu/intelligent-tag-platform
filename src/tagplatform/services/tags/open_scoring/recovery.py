@@ -3,6 +3,7 @@
 import asyncio
 from collections import Counter
 from dataclasses import dataclass, replace
+from itertools import groupby
 
 from tagplatform.capabilities.llm.outcomes import classify
 from tagplatform.capabilities.llm.scheduling import check_cancelled, join, scheduler
@@ -270,22 +271,26 @@ async def score(
     character_items = [i for i in relevance_items if i.target.scope == "character"]
 
     content_batches = batch_by_unique_tag(content_items, lambda x: x.tag)
-    ordered_scene_items = sorted(
-        scene_items,
-        key=lambda item: scene_order.get(item.target.id, len(scene_order)),
-    )
-    scene_batches = [
-        ordered_scene_items[i : i + OPEN_SCORING_BATCH_SIZE]
-        for i in range(0, len(ordered_scene_items), OPEN_SCORING_BATCH_SIZE)
-    ]
-    ordered_character_items = sorted(
+
+    def _target_batches(items, order):
+        # 单材料多标签（spec §12.1 拍板 8）：按 target.id 分组——组序按
+        # order 确定性排序（scene=影片表序、character=角色表序），组内
+        # 标签数仍受 OPEN_SCORING_BATCH_SIZE 截断；不做跨 Target 合批。
+        ordered = sorted(items, key=lambda item: order.get(item.target.id, len(order)))
+        batches = []
+        for _, group in groupby(ordered, key=lambda item: item.target.id):
+            rows = list(group)
+            batches.extend(
+                rows[i : i + OPEN_SCORING_BATCH_SIZE]
+                for i in range(0, len(rows), OPEN_SCORING_BATCH_SIZE)
+            )
+        return batches
+
+    scene_batches = _target_batches(scene_items, scene_order)
+    character_batches = _target_batches(
         character_items,
-        key=lambda item: char_index.by_id[item.target.id].order,
+        {cid: profile.order for cid, profile in char_index.by_id.items()} if char_index else {},
     )
-    character_batches = [
-        ordered_character_items[i : i + OPEN_SCORING_BATCH_SIZE]
-        for i in range(0, len(ordered_character_items), OPEN_SCORING_BATCH_SIZE)
-    ]
     grouped = (
         ("content", content_batches),
         ("scene", scene_batches),
@@ -308,7 +313,8 @@ async def score(
 
     def _build_relevance(batch, record, retry):
         if batch.scope == "scene":
-            batch_material = material.for_scenes({item.target.id for item in batch.items})
+            # 分组纪律（拍板 8）：每请求恰一个目标场景 → 单场景材料多标签。
+            batch_material = material.for_scenes({batch.items[0].target.id})
             record["visible_scenes"] = [
                 sid for sid, _ in batch_material.scene_texts if sid in batch_material.known_ids
             ]
@@ -319,7 +325,8 @@ async def score(
                 retry=retry,
             )
         elif batch.scope == "character":
-            char_mat = material.for_characters([item.target.id for item in batch.items])
+            # 每请求恰一个目标角色 → 单角色材料多标签（for_character 恒单角色）。
+            char_mat = material.for_character(batch.items[0].target.id)
             batch_material = char_mat.material
             record["characters"] = [
                 dict(character_id=c.character_id, name=c.name)
