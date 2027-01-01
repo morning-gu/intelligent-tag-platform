@@ -41,7 +41,8 @@ from tagplatform.schemas.generation import OpenGenerationBatch
 from tagplatform.services.content.dataset import DatasetReader
 from tagplatform.services.eval.open_report import summarize_open_judge
 from tagplatform.services.generation import GenerationPolicy, list_producers
-from tagplatform.services.content.rendering import ALL_MODALITIES, render_scene
+from tagplatform.services.content.materials import scene_block
+from tagplatform.services.content.rendering import ALL_MODALITIES
 from tagplatform.services.generation.results import produced_tag_from_dict
 from tagplatform.services.tags.library import try_load_library
 from tagplatform.services.runs.protocol import (
@@ -496,7 +497,7 @@ def _closed_run_scene_text(run_dir: Path, meta: dict) -> dict[str, dict[str, str
         except (OSError, ValueError):
             continue
         texts[asset_id] = {
-            scene.scene_id: render_scene(scene, ALL_MODALITIES)
+            scene.scene_id: scene_block(scene, ALL_MODALITIES)
             for scene in content.content.scenes if scene.scene_id in scene_ids
         }
     return texts
@@ -579,7 +580,7 @@ def _open_run_scene_text(meta: dict, audits: dict[str, dict]) -> dict[str, dict[
         except (OSError, ValueError):
             continue
         texts[asset_id] = {
-            scene.scene_id: render_scene(scene, ALL_MODALITIES)
+            scene.scene_id: scene_block(scene, ALL_MODALITIES)
             for scene in content.content.scenes if scene.scene_id in scene_ids
         }
     return texts

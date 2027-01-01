@@ -21,7 +21,7 @@ class Client:
         system, text = [m["content"] for m in messages]
         assert "secret" not in str(messages)
         paths = re.findall(r"^- (目录[甲乙])$", text, re.M)
-        ids = re.findall(r"^- 场景：(\w+)", text, re.M)
+        ids = re.findall(r"^- scene_id：(\S+)$", text, re.M)
         if system.startswith("## 一阶段"):
             rows = [dict(tag=d + "场", dir=d, scenes=[sid]) for d in paths for sid in ids]
         else:
@@ -304,7 +304,7 @@ def test_mixed_and_pure_scene_split_and_content_stage_isolation(content_fixture,
         def complete(self, messages, run_id, json_mode=True):
             system, text = messages[0]["content"], messages[-1]["content"]
             paths = re.findall(r"^- (全片主题|高能桥段)$", text, re.M)
-            ids = re.findall(r"^- 场景：(\w+)", text, re.M)
+            ids = re.findall(r"^- scene_id：(\S+)$", text, re.M)
             if system.startswith("## 一阶段"):
                 stage1_batches.append((tuple(paths), tuple(ids)))
                 rows = []

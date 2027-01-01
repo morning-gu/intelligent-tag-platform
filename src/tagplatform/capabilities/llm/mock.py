@@ -8,7 +8,10 @@ closed 生成统一走模式 D 的评分腿 prompt（system/user 消息结构）
 - 模式 B（开放生成，2026-12 远端重写）：二阶段全片档（prompt 以
   `## 二阶段` 起头）走 `_open_generation(text, film=True)` 产出「多线
   叙事」候选，单场档走 film=False 产出「情感张力/人物冲突/情绪对峙」
-  候选（含 desc/dir/scenes/reason，场景行从 `- 场景：` 行解析）；
+  候选（含 desc/dir/scenes/reason，场景行解析与评分腿同锚
+  `- scene_id：`——2027-01 统一材料渲染层；角色级
+  `_open_character_generation` 仍解析旧 `- 场景：` 行，其材料随二期
+  Task 5 切换）；
   开放评分走 `_open_scoring_output`（解析 `## 待评估标签` 节逐标签
   产出 relevance/semantics/value_scores 复合契约）；
 - 模式 C（联网搜索）：prompt 首行即 `## 联网搜索标签生成` 标志节；v2 起
@@ -317,7 +320,7 @@ def _rerank_output(text: str, run_id: str) -> dict:
 
 
 def _open_generation(text, film):
-    ids = re.findall(r"^- 场景：([^\s（]+)", text, re.M)
+    ids = _SCENE_BLOCK_RE.findall(text)
     directory = re.search(r"^## 目标目录\n- (.+)$", text, re.M)
     if not directory or not ids:
         return {"tags":[]}

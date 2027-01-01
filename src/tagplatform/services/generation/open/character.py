@@ -106,7 +106,6 @@ async def generate_characters(
                         batch_no,
                         (),
                         target_dirs,
-                        "",
                         material_parts=parts,
                         scene_ids=char_mat.scene_ids,
                         extra_record={"characters": char_mapping},

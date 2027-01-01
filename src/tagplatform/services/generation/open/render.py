@@ -3,11 +3,14 @@
 from tagplatform.capabilities.prompts.open_generation import (
     STAGE2_FILM_REFERENCE_SECTION,
 )
-from tagplatform.services.content.rendering import (
-    messages,
-    render_film_background,
-    render_scene,
+from tagplatform.services.content.materials import (
+    _full_modalities,
+    _header_lines,
+    scene_block,
+    stage1_chunk_material,
+    stage2_material,
 )
+from tagplatform.services.content.rendering import messages
 
 from .keyframes import scene_parts
 from .types import DirectoryItem
@@ -72,14 +75,35 @@ def stage2_context(dirs, candidates, refs):
         yield STAGE2_FILM_REFERENCE_SECTION.format(references_markdown="\n".join(films))
 
 
-def prefix(content, scenes, modalities, frames, heading):
-    if "script" in modalities and (text := render_film_background(content)):
-        yield dict(type="text", text="## 影片背景\n" + text)
-    yield dict(type="text", text="## " + heading)
-    for s in scenes:
-        yield dict(type="text", text=render_scene(s, modalities))
-        if "video" in modalities:
-            yield from scene_parts(s.scene_id, frames)
+def prefix(content, scenes, modalities, frames, *, audio):
+    """开放生成材料 parts（统一格式，spec §12.1 拍板 2/4）。
+
+    无帧（video 门控外或 chunk 内所有场景无帧）→ 单 text part 逐字节取
+    Task 3 材料函数（stage1 chunk → stage1_chunk_material，stage2 全片 →
+    stage2_material——后者调用方恒传全场景，spec §6.5）。有帧 → 首 part =
+    统一头 + `场景列表：` + 首块，随后每场景 text(block_i) 后跟该场景帧
+    parts；除最后一个 text part 外以 `\\n` 结尾（R1：request() 对纯文本
+    parts 以 "\\n".join 折叠，尾随换行重建块间空行——折叠文本与无帧单
+    part 逐字节一致）。外层标题（`## 影片背景`/`## 场景材料`）全部取消。
+    """
+    mods = _full_modalities(modalities)
+    if not ("video" in mods and any(frames.get(s.scene_id) for s in scenes)):
+        material = (
+            stage1_chunk_material(content, scenes, modalities)
+            if audio
+            else stage2_material(content, modalities)
+        )
+        yield dict(type="text", text=material)
+        return
+    last = len(scenes) - 1
+    for i, scene in enumerate(scenes):
+        text = scene_block(scene, modalities, audio=audio)
+        if i == 0:
+            text = "\n".join(_header_lines(content)) + "\n\n场景列表：\n" + text
+        if i != last:
+            text += "\n"
+        yield dict(type="text", text=text)
+        yield from scene_parts(scene.scene_id, frames)
 
 
 def request(system, parts, dirs, context):

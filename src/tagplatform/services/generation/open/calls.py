@@ -58,9 +58,9 @@ class GenerationPass:
         number,
         scenes,
         dirs,
-        heading,
-        context=(),
         *,
+        audio=True,
+        context=(),
         material_parts=None,
         scene_ids=None,
         extra_record=None,
@@ -68,7 +68,7 @@ class GenerationPass:
         parts = (
             tuple(material_parts)
             if material_parts is not None
-            else tuple(prefix(self.spec.content, scenes, self.modalities, self.frames, heading))
+            else tuple(prefix(self.spec.content, scenes, self.modalities, self.frames, audio=audio))
         )
         context = list(context)
         record = dict(
