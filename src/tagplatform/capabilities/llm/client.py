@@ -240,14 +240,16 @@ class OpenAIClient:
         self.call_timeout = call_timeout
         # 全进程在途预算（None=无限制，零行为变化）；Task 2 经 getattr 共享
         self.inflight_sem = inflight_sem
-        # 内置工具入口（如 OpenAI 联网搜索 [{"type": "web_search"}]）：随
+        # function calling 工具（如搜索供应商的 function schema 列表）：随
         # extra_body 顶层合并进请求体，绕开 SDK 对 function-tool union 的
-        # pydantic 校验；None = 不附加（默认零行为变化）
+        # pydantic 校验；None = 不附加
         self.tools = list(tools) if tools else None
-        # 显式函数调用意图（"auto"/"none"/{"type":"function",...}）：与 tools
-        # 同设才进入 function-calling 语义——只设 tools 的内置工具入口
-        # （[{"type":"web_search"}]）行为不变。经 extra_body 顶层下发
+        # 显式函数调用意图（"auto"/"none"/{"type":"function",...}）：与
+        # tools 必须同设——「只带工具、不带调用意图」已无使用者，构造
+        # 时报错拒收。经 extra_body 顶层下发
         self.tool_choice = tool_choice
+        if self.tools and not self.tool_choice:
+            raise ValueError("配置 tools 时必须同时指定 tool_choice")
         self._transport = transport
         self._transport_lock = threading.Lock()
 
@@ -347,9 +349,9 @@ class OpenAIClient:
         _interruptible_sleep(self.request_interval)
 
         # 降级门预计算：本次调用是否实际下发 response_format。FC 循环轮
-        # （tools+tool_choice，含 strip_tools=False）强制不带 rf——其 400
-        # 与 json 模式无关，不应触发降级重试浪费尝试次数
-        function_calling = bool(self.tools and self.tool_choice) and not strip_tools
+        # （tools 构造时强制同设 tool_choice，含 strip_tools=False）强制
+        # 不带 rf——其 400 与 json 模式无关，不应触发降级重试浪费尝试次数
+        function_calling = bool(self.tools) and not strip_tools
 
         started = perf_counter()
         last_err: Exception | None = None
@@ -395,23 +397,23 @@ class OpenAIClient:
               allow_json: bool, strip_tools: bool = False,
               include_usage: bool = True) -> LLMResponse:
         check_cancelled()
-        # function-calling 语义：tools+tool_choice 同设才启用。该模式下强制
-        # 不带 response_format——json_object 会把端点锁进纯 JSON 输出，与
-        # 工具调用轮互斥（正确用法是交稿轮靠提示词约束 JSON 契约）。
+        # function-calling 语义：配置了 tools 即启用（tool_choice 构造时
+        # 强制同设）。该模式下强制不带 response_format——json_object 会
+        # 把端点锁进纯 JSON 输出，与工具调用轮互斥（正确用法是交稿轮靠
+        # 提示词约束 JSON 契约）。
         # strip_tools：交稿轮专用——按未配置工具处理，FC 语义关闭后
         # json_object 生效，以输出语法物理阻断工具调用（详见 complete）
         active_tools = self.tools if not strip_tools else None
-        function_calling = bool(active_tools and self.tool_choice)
+        function_calling = bool(active_tools)
         rf = ({"type": "json_object"} if allow_json and not function_calling
               else None)
-        # tools 合并进一次性 extra 副本（不变异 self.extra_body）：
-        # 经 extra_body 顶层字段下发，端点侧执行内置工具
+        # tools/tool_choice 合并进一次性 extra 副本（不变异 self.extra_body）：
+        # 经 extra_body 顶层字段下发，端点侧执行工具调用
         extra: dict | None = None
         if active_tools:
             extra = dict(self.extra_body) if self.extra_body else {}
             extra["tools"] = active_tools
-            if self.tool_choice:
-                extra["tool_choice"] = self.tool_choice
+            extra["tool_choice"] = self.tool_choice
         elif self.extra_body:
             extra = self.extra_body
         raw = transport(self.model, messages, self.temperature, rf,

@@ -60,8 +60,7 @@ def main(run_ids: list[str]) -> None:
         out = OUT_DIR / f"{run_id}.report.json"
         out.write_text(json.dumps(report, ensure_ascii=False, indent=1))
         s, dirs = report["summary"], report["directories"]
-        print(f"== {run_id} ({meta['prompt']['flow']}/"
-              f"{meta['prompt'].get('keyword_source', '-')})")
+        print(f"== {run_id} ({meta['prompt']['strategy']})")
         print(f"   总体 P={s['precision']:.3f} R={s['recall']:.3f} F1={s['f1']:.3f}")
         for d in dirs:
             print(f"   {d['dir_name']}: P={d['precision']:.3f} "

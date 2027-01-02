@@ -313,25 +313,17 @@ class StartOpenRunRequest(BaseModel):
 
 class WebSearchRunPolicyRequest(BaseModel):
     """联网搜索评测策略：目录/标签上限/置信度阈值沿用生产配置，表单放开
-    搜索供应商与流程开关——`websearch_flow`（v7 function calling 智能体 |
-    v6 新流程 | v5 旧流程对照基线）、`websearch_keyword_source`（custom
-    定制关键字 | generated 生成关键字，仅 v6 生效，v7 检索词由模型自主
-    决定）。`search_providers` 是 v7 的供应商多选（bocha/baidu/wikipedia/
-    douban 任意组合，tools 并列下发；v5/v6 取第一家单发）；空列表拒绝
-    （至少选一家）。"""
+    联网策略——`websearch_strategy`（multi_turn 多轮调用：function
+    calling 智能体，检索词由模型自主决定 | fixed 固定调用：系统按固定
+    检索词调用工具、模型抽取，对照臂）；`search_tools` 是工具多选
+    （bocha/baidu/wikipedia/douban，multi_turn 的 tools 并列下发；
+    fixed 取第一个单发）；None = 未指定按策略取默认集，空列表交给
+    服务层 validate_websearch_policy 校验（多轮调用拒绝空集）。"""
 
-    search_provider: Literal["bocha", "baidu", "wikipedia"] | None = None
-    search_providers: (
+    websearch_strategy: Literal["fixed", "multi_turn"] | None = None
+    search_tools: (
         list[Literal["bocha", "baidu", "wikipedia", "douban"]] | None
     ) = None
-    websearch_flow: Literal["v5", "v6", "v7"] | None = None
-    websearch_keyword_source: Literal["custom", "generated"] | None = None
-
-    @model_validator(mode="after")
-    def _reject_empty_providers(self) -> "WebSearchRunPolicyRequest":
-        if self.search_providers is not None and not self.search_providers:
-            raise ValueError("search_providers 不能为空：至少选择一家搜索供应商")
-        return self
 
 
 class StartWebSearchRunRequest(BaseModel):

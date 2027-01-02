@@ -132,7 +132,7 @@ export interface WebSearchAuditHit {
   text: string
 }
 
-/** 一条被过滤的归纳标签（v6 目录审计 dropped 项；cause 为后端过滤原因词）。 */
+/** 一条被过滤的归纳标签（联网目录审计 dropped 项；cause 为后端过滤原因词）。 */
 export interface WebSearchDroppedTag {
   tag_id: string
   tag_name: string
@@ -140,17 +140,17 @@ export interface WebSearchDroppedTag {
   cause: string
 }
 
-/** 单个 dir_online 目录的联网搜索打标审计（v2 起逐目录一次检索 + 一次 LLM）。
- * task_type='summary' 为 v6 归纳条目（关键字检索 + 一次归纳，固定值/泛化值
- * 一起产出），带 keyword_source/keywords/tags_raw_count/dropped/elapsed_ms；
- * v5 老条目只有 classify|newword，无这些键。
+/** 单个 dir_online 目录的联网搜索打标审计（逐目录一次检索 + 一次 LLM）。
+ * task_type='summary' 为多轮调用归纳条目（关键字检索 + 一次归纳，固定值/泛化值
+ * 一起产出），带 tags_raw_count/dropped/elapsed_ms；旧 run 条目只有
+ * classify|newword，无这些键。
  * 双发（bocha both 模式）条目再带 ai_queries（博查 AI Search 腿的提示词
  * 留痕，失败降级时仍保留）；second_hop 为奖项目录二跳补查摘要。 */
 export interface WebSearchDirAudit {
   dir_id: string
   dir_name: string
   dir_path: string
-  /** classify = 从候选清单选 tag_id；newword = 生成库外新词；summary = v6 归纳 */
+  /** classify = 从候选清单选 tag_id；newword = 生成库外新词；summary = 多轮调用归纳 */
   task_type: 'classify' | 'newword' | 'summary'
   description: string
   queries: string[]
@@ -166,9 +166,7 @@ export interface WebSearchDirAudit {
   llm_raw?: string
   parse_dropped: number
   parse_retried?: boolean
-  /** 以下为 v6 归纳条目新增（可选：v5 老条目无这些键） */
-  keyword_source?: 'custom' | 'generated'
-  keywords?: string[]
+  /** 以下为多轮调用归纳条目新增（可选：旧 run 条目无这些键） */
   tags_raw_count?: number
   dropped?: WebSearchDroppedTag[]
   elapsed_ms?: number
@@ -188,7 +186,8 @@ export interface WebSearchMovieAudit {
   mode: 'websearch'
   asset_id: string
   title: string
-  provider: string
+  /** 有效检索工具集（后端 effective_search_tools 归一后的标识列表，落盘即实际使用值）。 */
+  tools: string[]
   prompt_version?: string
   queries: string[]
   search_error: string
@@ -245,7 +244,7 @@ export interface GenerationRunResult {
   evidence_scores: Record<string, number> | null
   candidate_sources: CandidateSource[]
   candidate_id?: string | null
-  /** 标签类型（联网 v6 归纳产出：val_fixed=固定值 / val_generalized=泛化值；
+  /** 标签类型（联网多轮调用归纳产出：val_fixed=固定值 / val_generalized=泛化值；
    * 其他模式与老 run 无此键）。泛化值行的 tag_name 即实际取值。 */
   tag_type?: string | null
 }
@@ -261,8 +260,8 @@ export const TAG_TARGET_SCOPE_OPTIONS: { label: string; value: TagTargetScope }[
 ]
 
 /** 创建请求的生成策略：未填字段交由后端默认值（max_tags=10 /
- * min_confidence=0.7）；search_provider 仅评测载荷使用（打标任务由后端
- * 默认 bocha，前端不再提交）；target_scopes 为打标粒度（缺省后端全三级）。 */
+ * min_confidence=0.7）；search_tools 仅评测载荷使用（打标任务由后端按策略
+ * 取默认工具集，前端不再提交）；target_scopes 为打标粒度（缺省后端全三级）。 */
 export interface GenerationPolicyPayload {
   max_tags?: number | null
   min_confidence?: number
@@ -271,7 +270,7 @@ export interface GenerationPolicyPayload {
   allow_new_tags?: boolean
   catalog_hits_consume_quota?: boolean
   max_tags_per_dir?: number
-  search_provider?: string
+  search_tools?: string[]
 }
 
 /** 创建 run 请求体：dataset_root 可省略（默认复用内容管理数据集配置）；

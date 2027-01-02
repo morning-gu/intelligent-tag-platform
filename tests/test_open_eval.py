@@ -5,7 +5,10 @@ import pytest
 
 from tagplatform.capabilities.embed.embedding import MockEmbedder
 from tagplatform.capabilities.llm.mock import MockLLMClient
-from tagplatform.services.eval.open_service import OpenEvalService
+from tagplatform.services.eval.open_service import (
+    EvalValidationError,
+    OpenEvalService,
+)
 from tagplatform.services.tags.library import DIR_DYNAMIC, Directory, TagDef, TagLibrary
 from tagplatform.settings import Settings
 
@@ -647,3 +650,16 @@ def test_open_eval_character_report_and_rereview(tmp_path, content_fixture):
     for bad_args in ((0, 1), (1, 17), (True, 1)):
         with pytest.raises(ValueError):
             OpenGenerationBatch(*bad_args)
+
+
+def test_retry_rejects_policy_saved_before_rename(tmp_path):
+    """开放评测重试同理：旧字段的策略在准备阶段即拒。"""
+    settings = Settings(use_mock_llm=True, output_root=str(tmp_path))
+    service = OpenEvalService(MockLLMClient(), MockEmbedder(), settings)
+    path = service._path("run-old")
+    path.mkdir(parents=True)
+    (path / "meta.json").write_text(json.dumps(
+        {"run_id": "run-old", "policy": {"websearch_flow": "v7"}}),
+        encoding="utf-8")
+    with pytest.raises(EvalValidationError, match="策略字段改名之前"):
+        service._prepare_retry(path)

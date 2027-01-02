@@ -691,6 +691,14 @@ class OpenEvalService:
         meta = _load(path / "meta.json")
         if meta.get("run_id") != path.name:
             raise EvalValidationError("运行标识与目录不符")
+        # 入场即拒（策略字段改名 2026-12）：改名前保存的 run 策略里是旧
+        # 字段，逐片重建时才抛 TypeError——准备阶段先反解一次，在改写
+        # 任何文件之前转校验错误
+        try:
+            GenerationPolicy(**meta["policy"])
+        except TypeError as exc:
+            raise EvalValidationError(
+                "该 run 保存于策略字段改名之前，无法重试——请重新起跑") from exc
         if meta.get("source_run_id"):
             raise EvalValidationError("重评任务不支持重新生成")
         meta.get("review", {}).pop("max_concurrent_requests", None)

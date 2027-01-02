@@ -8,9 +8,9 @@
 // 产出标签按归一化键匹配（NFKC + 去空白 + 去尾缀「奖」，与后端
 // websearch_report._normalize_name 对齐）；多检理由中的「资料[N]」编号
 // 渲染为该标签证据的链接（无对应证据保持纯文本），命中理由保持纯文本。
-// 双发（bocha both）条目再展示 AI 检索词（ai_queries Tags 行）、检索
-// 异常（search_error warning Alert）与二跳补查摘要（second_hop 一行）。
-// v7（function calling 智能体）条目展示检索轮次：逐轮 Tag（工具名 +
+// 目录条目按审计键展示检索留痕：AI 检索词（ai_queries Tags 行）、检索
+// 异常（search_error warning Alert）与二跳补查摘要（second_hop 一行）；
+// 多轮调用（multi_turn）条目再展示检索轮次：逐轮 Tag（工具名 +
 // 检索词 + 净增命中，失败轮红色带 error 文本）；合成零产出条目
 // （tool_rounds 空列表）不占位。
 import { Alert, Drawer, Space, Tag, Typography } from 'antd'

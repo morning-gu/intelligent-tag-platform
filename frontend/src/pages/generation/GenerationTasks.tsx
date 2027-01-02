@@ -5,7 +5,8 @@
 //   open/closed 共用「内容级 Top-N / 打标粒度」两字段（target_scopes 恒发、
 //   max_tags 选填），闭环默认且粒度可跟随所选目录锁定；open 仍只留两个业务
 //   特性开关，合批/并发度等内部执行参数走服务端默认值；
-//   websearch 模式只选联网目录（dir_online，不选 = 全部），搜索引擎由后端默认 bocha。
+//   websearch 模式只选联网目录（dir_online，不选 = 全部），检索工具与策略
+//   由后端按默认值决定（前端不提交 search_tools）。
 import {
   Alert,
   Button,
@@ -450,7 +451,7 @@ export default function GenerationTasks() {
     const policy: GenerationPolicyPayload = {}
     if (values.mode === TITLE_ONLY_MODE) {
       // 联网模式载荷只带 dir_ids（仅联网目录；跨模式残留的选择在此兜底过滤）：
-      // 不携带 min_confidence/max_tags，搜索引擎由后端默认 bocha。
+      // 不携带 min_confidence/max_tags，检索工具与策略由后端按默认值决定。
       const onlineValues = onlineDirValueSet(directoryChoices)
       const onlineIds = (values.dir_ids ?? []).filter((id) => onlineValues.has(id))
       if (onlineIds.length > 0) policy.dir_ids = onlineIds

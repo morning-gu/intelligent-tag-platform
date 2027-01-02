@@ -7,7 +7,7 @@ v2 契约（落点完全由 `dir_type=dir_online` 声明，逐目录二分任务
   classify（有标签，候选词表随行）与 newword（无标签）；非 dir_online
   目录不参与；已废弃标签不进候选词表；没有任何 dir_online 目录 → 空
   元组（调用方据此整轮零产出）；`dir_ids` 非空时只保留范围内（含子
-  目录）的目录；`all_tags` 收目录下全部未废弃标签（含泛化值，v6 词表），
+  目录）的目录；`all_tags` 收目录下全部未废弃标签（含泛化值，多轮调用词表），
   二分口径不变；
 - parse_websearch_output：统一 `{"tags": [...]}` 单键契约。结构性问题
   （非 JSON / 顶层非对象 / tags 不是数组）抛 LLMParseError；单条畸形
@@ -40,7 +40,6 @@ Settings），真实 httpx2 不出网。MockLLM 按片名哈希确定性产出�
 """
 
 import json
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -61,7 +60,7 @@ from tagplatform.services.generation.websearch.producer import (
 from tagplatform.services.generation.websearch.prompts import (
     SOURCE_LINE_TEMPLATE,
     WEBSEARCH_MARKER,
-    WEBSEARCH_PROMPT_VERSION,
+    WEBSEARCH_FIXED_PROMPT_VERSION,
     build_websearch_classify_prompt,
     build_websearch_newword_prompt,
 )
@@ -239,13 +238,13 @@ def test_resolve_targets_dir_ids_keeps_selected_and_children():
 
 def test_resolve_targets_all_tags_includes_both_types():
     """`all_tags` 收目录下全部未废弃标签（固定值与泛化值都算，库内顺序）；
-    v5 二分不变——泛化值不算分类候选，无固定值仍转新词任务。"""
+    二分口径不变——泛化值不算分类候选，无固定值仍转新词任务。"""
     generalized = {**_tag("tag_horse", "dir_award", "金马奖"),
                    "tag_type": "val_generalized"}
     _seed_library(extra_tags=[generalized])
     award, source = resolve_targets(try_load_library())
     assert [t.tag_id for t in award.all_tags] == ["tag_horse"]
-    assert award.task_type == TASK_NEWWORD  # v5 二分不变
+    assert award.task_type == TASK_NEWWORD  # 二分口径不变
     assert [t.tag_id for t in source.all_tags] == [
         "tag_orig", "tag_novel", "tag_adapt", "tag_script"]
     assert [t.tag_id for t in source.tags] == [t.tag_id for t in source.all_tags]
@@ -426,7 +425,7 @@ def test_prompt_classify_empty_catalog_states_it():
 
 def test_prompt_version_bumped():
     """口径版本随检索策略变更升位（落 meta.prompt_version 区分历史结果）。"""
-    assert WEBSEARCH_PROMPT_VERSION == "websearch-v5"
+    assert WEBSEARCH_FIXED_PROMPT_VERSION == "websearch-fixed"
 
 
 # ---- WebSearchProducer ----
@@ -435,8 +434,8 @@ def _spec(content, run_id="ws1", policy=None, library=_UNSET):
     return GenerationSpec(
         task_id=f"t-{run_id}", asset_id=content.asset.asset_id,
         content=content,
-        # v6 上线后本文件的用例钉的是 v5 行为（对照基线），显式声明走 v5
-        policy=policy or GenerationPolicy(websearch_flow="v5"), prompt_text="",
+        # 本文件的用例钉的是固定调用行为（对照基线），显式声明 fixed
+        policy=policy or GenerationPolicy(websearch_strategy="fixed"), prompt_text="",
         run_id=run_id,
         library=try_load_library() if library is _UNSET else library)
 
@@ -460,6 +459,28 @@ def _page(title: str, text: str, url: str = "https://example.test/award",
           name: str | None = None) -> dict:
     """正向路径用检索页：文本进证据卡描述，url 随行。"""
     return {"name": name or f"《{title}》获奖记录", "url": url, "summary": text}
+
+
+def test_fixed_empty_tools_raise_at_entry(content_fixture):
+    """固定调用 + 空工具集：入口校验即抛，不进 per-dir 循环。"""
+    _seed_library()
+    with pytest.raises(ValueError, match="固定调用策略只能选择一个工具"):
+        WebSearchProducer().produce(
+            _spec(content_fixture,
+                  policy=GenerationPolicy(websearch_strategy="fixed",
+                                          search_tools=[])),
+            _RecordingLLM(), MOCK_EMBEDDER)
+
+
+def test_fixed_two_tools_raise_at_entry(content_fixture):
+    """固定调用 + 多工具：入口校验即抛（fixed 单发语义只允许一个工具）。"""
+    _seed_library()
+    with pytest.raises(ValueError, match="固定调用策略只能选择一个工具"):
+        WebSearchProducer().produce(
+            _spec(content_fixture,
+                  policy=GenerationPolicy(websearch_strategy="fixed",
+                                          search_tools=["bocha", "baidu"])),
+            _RecordingLLM(), MOCK_EMBEDDER)
 
 
 def test_producer_lands_classify_and_newword_per_dir(content_fixture):
@@ -532,7 +553,8 @@ def test_producer_allow_new_tags_false_keeps_catalog_hits(content_fixture):
     _seed_library()
     out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》翻拍自既有剧本。")],
-        policy=GenerationPolicy(allow_new_tags=False, websearch_flow="v5"))
+        policy=GenerationPolicy(allow_new_tags=False,
+                                websearch_strategy="fixed"))
     assert [t.origin for t in out] == ["catalog"]
     assert out[0].tag_id == "tag_script"
 
@@ -544,7 +566,7 @@ def test_producer_award_cap_decoupled_from_max_tags(content_fixture):
     _seed_library()
     out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
-        policy=GenerationPolicy(max_tags=1, websearch_flow="v5"))
+        policy=GenerationPolicy(max_tags=1, websearch_strategy="fixed"))
     assert len([t for t in out if t.origin == "generated"]) == 2
     assert len([t for t in out if t.origin == "catalog"]) == 1
 
@@ -555,7 +577,7 @@ def test_producer_max_tags_zero_means_unlimited(content_fixture):
     _seed_library()
     out = _producing(content_fixture, [_page(
         "示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。")],
-        policy=GenerationPolicy(max_tags=0, websearch_flow="v5"))
+        policy=GenerationPolicy(max_tags=0, websearch_strategy="fixed"))
     assert len([t for t in out if t.origin == "generated"]) == 2
 
 
@@ -633,7 +655,7 @@ class _RaisingOnDirLLM:
 def test_producer_queries_are_dir_name_only(content_fixture):
     """v4 单检索词 =《片名》+ 目录名（描述只进 prompt 不进检索词）。
 
-    v5 二跳：新词目录首轮产出含届次/年份（第58届/2020年）→ 按奖项名
+    固定调用二跳：新词目录首轮产出含届次/年份（第58届/2020年）→ 按奖项名
     追加二跳检索（mock 桩对二跳返回同 URL → 去重后无新证据 → 不 refine，
     LLM 仍只调 2 次）；分类目录产出「剧本翻拍」无数字 → 不二跳。
     """
@@ -787,7 +809,7 @@ def test_producer_baidu_provider_skips_ai_leg(content_fixture):
         settings=Settings(baidu_search_api_key="bce-v3/ak/sk",
                          bocha_search_mode="both", _env_file=None))
     spec = _spec(content_fixture, policy=GenerationPolicy(
-        websearch_flow="v5", search_provider="baidu"))
+        websearch_strategy="fixed", search_tools=["baidu"]))
     out = producer.produce(spec, _RecordingLLM(), MOCK_EMBEDDER)
     assert all(t.evidence[0].url == "https://example.test/baidu" for t in out)
 
@@ -906,8 +928,9 @@ def test_producer_audit_tracks_per_dir_structure(content_fixture):
     assert audit["mode"] == "websearch"
     assert audit["asset_id"] == "movie_001"
     assert audit["title"] == "示例电影"
-    assert audit["provider"] == "bocha"
-    assert audit["prompt_version"] == "websearch-v5"
+    assert audit["strategy"] == "fixed"
+    assert audit["tools"] == ["bocha"]
+    assert audit["prompt_version"] == "websearch-fixed"
     assert audit["target_dir_count"] == 2
     assert audit["catalog_count"] == 1
     assert audit["new_tag_count"] == 2
@@ -942,7 +965,7 @@ def test_producer_audit_tracks_per_dir_structure(content_fixture):
 
 
 def test_producer_passes_include_sites_to_search(content_fixture, monkeypatch):
-    """v5 站点限定：settings.search_include_sites 透传到搜索工具。
+    """固定调用站点限定：settings.search_include_sites 透传到搜索工具。
 
     博查收 `include` 字符串（`|`/`,` 归一为 `|`）；默认空 = 不传该键
     （行为与未配置时一致）。
@@ -974,7 +997,7 @@ def test_producer_passes_include_sites_to_search(content_fixture, monkeypatch):
 
 
 def test_producer_second_hop_refines_with_new_evidence(content_fixture):
-    """v5 二跳：二跳有新证据（不同 url）→ 合并证据重问 LLM（refine）。
+    """固定调用二跳：二跳有新证据（不同 url）→ 合并证据重问 LLM（refine）。
 
     桩按 url 区分首跳/二跳命中；mock 产出含届次/年份数字触发二跳。
     二跳新证据进 prompt（LLM 调用数 = 首轮 2 + refine 1 = 3），审计
@@ -1034,7 +1057,7 @@ def test_producer_second_hop_refines_with_new_evidence(content_fixture):
 
 
 def test_producer_second_hop_skips_without_new_evidence(content_fixture):
-    """v5 二跳降级：二跳检索返回同 url（无新证据）→ 不 refine，沿用首轮。"""
+    """固定调用二跳降级：二跳检索返回同 url（无新证据）→ 不 refine，沿用首轮。"""
     _seed_library()
     pages = [_page("示例电影", "影片《示例电影》获第58届模拟国际电影节最佳影片奖。",
                    url="https://e.test/main")]
@@ -1123,63 +1146,18 @@ class _RecordingLLM:
         return MOCK_LLM.complete(messages, run_id)
 
 
-# ---- LLM 内置工具入口（websearch_llm_tools → 换装带 tools 的客户端） ----
+# ---- 客户端换装：mock / 零网络桩原样复用 ----
 
-def test_producer_client_swaps_when_tools_configured():
-    """配置 websearch_llm_tools → 换装镜像主 LLM 参数的 OpenAIClient。
-
-    生产链路：produce() 顶部经 _client 换装，_ask 系列拿到的就是这个
-    客户端。此处直测 _client 的构造口径（参数镜像 + tools 透传 +
-    inflight_sem 继承 + 不设 max_tokens）。
-    """
-    from tagplatform.capabilities.llm import OpenAIClient
-
-    settings = Settings(
-        bocha_search_api_key="bocha-key", bocha_search_mode="web",
-        llm_model="Qwen3.8-27B", llm_temperature=0.2,
-        llm_extra_body={"chat_template_kwargs": {"enable_thinking": False}},
-        websearch_llm_tools=[{"type": "web_search"}], _env_file=None)
-    inflight = threading.BoundedSemaphore(4)
-    llm = SimpleNamespace(model="shared", inflight_sem=inflight)
-    swapped = WebSearchProducer()._client(settings, llm)
-    assert isinstance(swapped, OpenAIClient)
-    assert swapped.model == "Qwen3.8-27B"
-    assert swapped.temperature == 0.2
-    assert swapped.tools == [{"type": "web_search"}]
-    assert swapped.max_tokens is None
-    assert swapped.inflight_sem is inflight
-    assert swapped.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
-
-
-def test_producer_client_reuses_llm_when_not_applicable():
-    """未配置 tools / use_mock_llm / 零网络桩 → 原样复用（零行为变化）。"""
+def test_producer_client_reuses_llm_for_mock_and_zero_network():
+    """use_mock_llm / 零网络桩 → 原样复用传入客户端（零行为变化）。"""
     producer = WebSearchProducer()
-    plain_llm = SimpleNamespace()
-    assert producer._client(Settings(websearch_llm_tools=None, _env_file=None),
-                            plain_llm) is plain_llm
-    # 空列表同未配置
-    assert producer._client(Settings(websearch_llm_tools=[], _env_file=None),
-                            plain_llm) is plain_llm
-    # use_mock_llm：即便配了 tools 也复用（mock 不吃请求体参数）
+    # use_mock_llm：复用传入客户端（mock 不吃请求体参数）
     mock_llm = SimpleNamespace()
     assert producer._client(
-        Settings(use_mock_llm=True,
-                 websearch_llm_tools=[{"type": "web_search"}], _env_file=None),
-        mock_llm) is mock_llm
+        Settings(use_mock_llm=True, _env_file=None),
+        mock_llm, "multi_turn", ("bocha", "douban")) is mock_llm
     # 零网络桩：能力位探测为 True → 复用（保 82 处测试桩安全）
     zero_net = SimpleNamespace(zero_network=True)
     assert producer._client(
-        Settings(websearch_llm_tools=[{"type": "web_search"}], _env_file=None),
-        zero_net) is zero_net
-
-
-def test_producer_tools_config_with_mock_llm_yields_nothing(content_fixture):
-    """tools 配置 + MockLLM（零网络）→ 复用 mock 不炸，零产出口径不变。"""
-    _seed_library()
-    settings = Settings(
-        bocha_search_api_key="bocha-key", bocha_search_mode="web",
-        websearch_llm_tools=[{"type": "web_search"}], _env_file=None)
-    producer = WebSearchProducer(
-        search_transport=_bocha_transport([]), settings=settings)
-    out = producer.produce(_spec(content_fixture), MOCK_LLM, MOCK_EMBEDDER)
-    assert out == []
+        Settings(_env_file=None), zero_net, "multi_turn",
+        ("bocha", "douban")) is zero_net

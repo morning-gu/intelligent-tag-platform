@@ -2075,9 +2075,9 @@ def create_websearch_run(
 ) -> RunCreatedOut:
     """联网搜索评测起跑（错误映射集中处）：输入
     路径 422（三路径校验，Task 10）→ 未知 dataset 404（推导口径）→
-    服务层校验失败 400（选片越权/为空/并发非法/库未就绪）→ busy 409
-    （自有活跃或任一对端活跃——detail 含活跃 run_id）。库来自
-    library_xlsx_path 的 xlsx 桥接（评测链零 DB）。
+    服务层校验失败 400（选片越权/为空/并发非法/库未就绪/策略与工具校验
+    失败）→ busy 409（自有活跃或任一对端活跃——detail 含活跃 run_id）。
+    库来自 library_xlsx_path 的 xlsx 桥接（评测链零 DB）。
     并发度缺省时使用 WEBSEARCH_DEFAULT_CONCURRENCY。"""
     root, dataset_id, library, gt_explicit = _resolve_start_inputs(
         service, dataset, gt_path, dataset_root, library_xlsx_path)

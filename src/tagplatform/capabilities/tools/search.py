@@ -6,8 +6,8 @@ items 形状，调用方要按供应商切换就得在业务代码里写 if-else
 字段逻辑。本模块把这些收拢为一处：
 
 - `build_web_search_tool(settings, provider)`：provider 取 `bocha` |
-  `baidu` | `wikipedia`（与 `GenerationPolicy.search_provider` 同一词
-  表），未知 provider 抛 ValueError——配置错误在接线处暴露，不静默降
+  `baidu` | `wikipedia`（与 `GenerationPolicy.search_tools` 同一词
+  表，豆瓣是独立增益腿不经本入口），未知 provider 抛 ValueError——配置错误在接线处暴露，不静默降
   级到某个默认供应商（"搜了但是另一家"是最难排查的线上故障）；
 - `web_search(tool, query, include="")`：执行一次搜索把各家不同形状
   的 items 归一为 `SearchHit`（博查有 `content`/`snippet`，百度额外有
